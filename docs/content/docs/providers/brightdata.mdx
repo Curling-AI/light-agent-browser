@@ -49,6 +49,6 @@ Bright Data's Browser API sets these limits:
 - **Accounts without KYC.** Until Bright Data verifies the account, the Browser API opens only pages the site's `robots.txt` allows (`brob`), and some sites need a verified account and a request to Bright Data (`brul`).
 - **CAPTCHA solving.** A Browser API zone solves CAPTCHAs by default. Turn the solver off in the zone's settings if you do not want it.
 - **Automated logins.** Bright Data blocks automated logins by default.
-- **Speed.** Connecting and loading the first page takes longer than a local browser; it took 9 to 32 seconds in tests. The CLI waits up to 90 seconds for each command of a Bright Data session, instead of its usual 30.
+- **Speed.** Connecting and loading the first page takes longer than a local browser; it took 9 to 47 seconds in tests. The Browser API answers a navigation only once the page has loaded, so in a Bright Data session each browser command waits up to 85 seconds and the CLI waits up to 90 seconds for each command, instead of their usual 30.
 
 Launch settings that describe a browser agent-browser starts itself, such as `--args`, `--proxy`, `--profile`, and `--headed`, do not apply to a provider session. Bright Data bills the Browser API by traffic.

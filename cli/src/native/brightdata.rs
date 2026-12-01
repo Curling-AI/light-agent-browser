@@ -171,6 +171,14 @@ pub fn provider_read_floor_ms(provider: Option<&str>) -> Option<u64> {
         .map(|_| 90_000)
 }
 
+/// How long each CDP command of a Browser API session waits for its answer.
+/// `Page.navigate` answers only once the page has loaded; through Maestro's
+/// gateway in a Kind test it took more than the 30-second default, so the
+/// command failed although the page loaded. None for other providers.
+pub fn command_timeout(provider: &str) -> Option<std::time::Duration> {
+    is_provider(provider).then(|| std::time::Duration::from_secs(85))
+}
+
 /// What to do about a refusal the Browser API names with a string CDP error
 /// code (decoded by `cdp/error_compat.rs`). None for other codes.
 pub fn refusal_hint(code: &str) -> Option<&'static str> {
@@ -274,6 +282,15 @@ mod tests {
         assert_eq!(read_floor_ms(&serde_json::json!({"action": "title"})), None);
         assert_eq!(provider_read_floor_ms(Some("bright-data")), Some(90_000));
         assert_eq!(provider_read_floor_ms(None), None);
+    }
+
+    #[test]
+    fn browser_api_commands_wait_longer() {
+        assert_eq!(
+            command_timeout("brightdata"),
+            Some(std::time::Duration::from_secs(85))
+        );
+        assert_eq!(command_timeout("browserless"), None);
     }
 
     #[test]
