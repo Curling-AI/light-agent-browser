@@ -9324,9 +9324,6 @@ async fn handle_click(
 
     let spec = match plan {
         ClickPlan::NewTab => {
-            if let Some(error) = super::engine::second_page_error(&state.engine, mgr.page_count()) {
-                return Err(error);
-            }
             use super::element::resolve_element_object_id;
             let (object_id, effective_session_id) = resolve_element_object_id(
                 &mgr.client,
@@ -10964,11 +10961,6 @@ fn check_tab_unlocked(state: &DaemonState, tab_id: Option<u32>) -> Result<(), St
 }
 
 async fn handle_tab_new(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
-    if let Some(mgr) = state.browser.as_ref() {
-        if let Some(error) = super::engine::second_page_error(&state.engine, mgr.page_count()) {
-            return Err(error);
-        }
-    }
     let url = cmd.get("url").and_then(|v| v.as_str());
     // apply_session_setup enables interception of the reserved host on the new tab.
     let file_page = match url {
@@ -15007,7 +14999,8 @@ async fn handle_window_new(cmd: &Value, state: &mut DaemonState) -> Result<Value
         let context_result = mgr
             .client
             .send_command_no_params("Target.createBrowserContext", None)
-            .await?;
+            .await
+            .map_err(super::lightpanda_tabs::explain_create_context_error)?;
         let context_id = context_result
             .get("browserContextId")
             .and_then(|v| v.as_str())

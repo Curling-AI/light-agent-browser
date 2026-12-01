@@ -3582,8 +3582,10 @@ Tabs opened with `tab new` or `click --new-tab` inherit the session's user
 agent, headers, HTTP credentials, init scripts, routes, and emulation
 overrides before their first document loads.
 
-Lightpanda opens one page per session, so `tab new` fails there. Use
-`open <url>` to replace the page, a separate --session, or --engine chrome.
+Lightpanda 1.0.4 and newer open several tabs, which share cookies and
+storage. A link with target=_blank or a page's window.open does not create a
+tab there: use `click --new-tab` or `tab new <url>`. `tab keep frozen` and
+`window new` need Chrome; Lightpanda's background tabs keep running.
 
 Each session remembers its active tab (bound by CDP target id) and returns
 to it after a daemon restart. With --pin-tab, commands fail with a

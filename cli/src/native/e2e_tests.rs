@@ -1274,6 +1274,164 @@ async fn e2e_lightpanda_click_ref() {
     assert_success(&resp);
 }
 
+/// Lightpanda 1.0.4 and newer serve several pages on one connection
+/// (lightpanda_tabs.rs). Each tab keeps its own page, refs, and state.
+#[tokio::test]
+#[ignore]
+async fn e2e_lightpanda_tabs() {
+    let lightpanda_bin = match std::env::var("LIGHTPANDA_BIN") {
+        Ok(path) if !path.is_empty() => path,
+        _ => return,
+    };
+    let (base_url, _server) = start_link_fixture_server().await;
+    let mut state = DaemonState::new();
+
+    let resp = execute_command(
+        &json!({ "id": "1", "action": "launch", "headless": true, "engine": "lightpanda", "executablePath": lightpanda_bin }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(
+        &json!({ "id": "2", "action": "navigate", "url": base_url }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(
+        &json!({ "id": "3", "action": "evaluate", "script": "window.marker = 't1'; 1" }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+
+    let resp = execute_command(
+        &json!({ "id": "4", "action": "tab_new", "url": format!("{base_url}next") }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    assert_eq!(get_data(&resp)["tabId"], "t2");
+
+    let resp = execute_command(&json!({ "id": "5", "action": "snapshot" }), &mut state).await;
+    assert_success(&resp);
+    let snapshot = get_data(&resp)["snapshot"].as_str().unwrap();
+    assert!(snapshot.contains("Next page"), "t2 snapshot: {snapshot}");
+
+    let resp = execute_command(
+        &json!({ "id": "6", "action": "tab_switch", "tabId": "t1" }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(
+        &json!({ "id": "7", "action": "evaluate", "script": "document.title + ' ' + window.marker" }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    assert_eq!(get_data(&resp)["result"], "Example Domain t1");
+
+    let resp = execute_command(
+        &json!({ "id": "8", "action": "click", "selector": "a", "newTab": true }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(&json!({ "id": "9", "action": "tab_list" }), &mut state).await;
+    assert_success(&resp);
+    let tabs = get_data(&resp)["tabs"].as_array().unwrap().clone();
+    assert_eq!(tabs.len(), 3, "tabs: {tabs:?}");
+    let resp = execute_command(&json!({ "id": "10", "action": "url" }), &mut state).await;
+    assert!(
+        get_data(&resp)["url"].as_str().unwrap().ends_with("/next"),
+        "click --new-tab should open /next: {resp}"
+    );
+
+    let resp = execute_command(
+        &json!({ "id": "11", "action": "tab_keep", "keep": "frozen", "tabId": "t1" }),
+        &mut state,
+    )
+    .await;
+    assert_eq!(resp["success"], false, "got: {resp}");
+    assert!(
+        resp["error"].as_str().unwrap().contains("cannot freeze"),
+        "got: {resp}"
+    );
+
+    let resp = execute_command(
+        &json!({ "id": "12", "action": "tab_close", "tabId": "t2" }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(&json!({ "id": "13", "action": "tab_list" }), &mut state).await;
+    assert_eq!(get_data(&resp)["tabs"].as_array().unwrap().len(), 2);
+
+    let resp = execute_command(&json!({ "id": "99", "action": "close" }), &mut state).await;
+    assert_success(&resp);
+}
+
+/// Under `--allowed-domains` the daemon turns on browser-level auto-attach,
+/// and Lightpanda sends a new tab's page events only to the session it
+/// auto-attached. Without adopting that session, the load wait times out.
+#[tokio::test]
+#[ignore]
+async fn e2e_lightpanda_tab_new_with_allowed_domains() {
+    let lightpanda_bin = match std::env::var("LIGHTPANDA_BIN") {
+        Ok(path) if !path.is_empty() => path,
+        _ => return,
+    };
+    let (base_url, _server) = start_link_fixture_server().await;
+    let mut state = DaemonState::new();
+
+    let resp = execute_command(
+        &json!({ "id": "1", "action": "launch", "headless": true, "engine": "lightpanda", "executablePath": lightpanda_bin, "allowedDomains": ["127.0.0.1"] }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(
+        &json!({ "id": "2", "action": "navigate", "url": base_url }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+
+    let resp = tokio::time::timeout(
+        tokio::time::Duration::from_secs(10),
+        execute_command(
+            &json!({ "id": "3", "action": "tab_new", "url": format!("{base_url}next") }),
+            &mut state,
+        ),
+    )
+    .await
+    .expect("tab_new must not wait for a load event sent to another session");
+    assert_success(&resp);
+
+    let resp = tokio::time::timeout(
+        tokio::time::Duration::from_secs(10),
+        execute_command(
+            &json!({ "id": "4", "action": "navigate", "url": base_url }),
+            &mut state,
+        ),
+    )
+    .await
+    .expect("navigate in the new tab must not time out");
+    assert_success(&resp);
+    assert_eq!(get_data(&resp)["title"], "Example Domain");
+
+    let resp = execute_command(
+        &json!({ "id": "5", "action": "tab_new", "url": "https://example.com/" }),
+        &mut state,
+    )
+    .await;
+    assert_eq!(resp["success"], false, "got: {resp}");
+
+    let resp = execute_command(&json!({ "id": "99", "action": "close" }), &mut state).await;
+    assert_success(&resp);
+}
+
 #[tokio::test]
 #[ignore]
 async fn e2e_lightpanda_auto_launch_can_open_page() {
