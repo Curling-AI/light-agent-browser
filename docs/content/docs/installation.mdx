@@ -32,7 +32,7 @@ This is the fastest option -- commands run through the native Rust CLI directly 
   </tbody>
 </table>
 
-The pinned Lightpanda release is `1.0.0`. Set `AGENT_BROWSER_LIGHTPANDA_VERSION` to install another release; `nightly` always re-downloads. Without an explicit `--engine`, agent-browser falls back to Chrome with a warning when Lightpanda is unavailable or a Chrome-only option is set. See [Engine selection](/engines/lightpanda#engine-selection-and-chrome-fallback).
+The pinned Lightpanda release is `1.0.6`. Set `AGENT_BROWSER_LIGHTPANDA_VERSION` to install another release; `nightly` always re-downloads. Without an explicit `--engine`, agent-browser falls back to Chrome with a warning when Lightpanda is unavailable or a Chrome-only option is set. See [Engine selection](/engines/lightpanda#engine-selection-and-chrome-fallback).
 
 The `light-agent-browser` package bundles the native binaries for every platform, and the global `agent-browser` command runs the one for your host directly. Package managers that block install scripts by default, such as npm 12, pnpm, and Bun, link it on the first run instead, so no extra setup is needed. This fork does not use upstream's `@agent-browser/cli-*` platform packages.
 

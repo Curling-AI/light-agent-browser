@@ -10,7 +10,7 @@ use crate::install::get_browsers_dir;
 
 /// Release installed by default. Override with `AGENT_BROWSER_LIGHTPANDA_VERSION`
 /// (e.g. `nightly`).
-pub const LIGHTPANDA_VERSION: &str = "1.0.0";
+pub const LIGHTPANDA_VERSION: &str = "1.0.6";
 const RELEASES_URL: &str = "https://github.com/lightpanda-io/browser/releases/download";
 
 pub fn lightpanda_version() -> String {
