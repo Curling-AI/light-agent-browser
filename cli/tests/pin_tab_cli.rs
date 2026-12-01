@@ -87,6 +87,10 @@ impl Sessions {
     fn command(&self, session: &str) -> Command {
         let mut cmd = Command::new(BIN);
         cmd.args(["--session", session])
+            // Fork: these tests attach a second client to the first session's
+            // browser over CDP. Lightpanda, the fork's default engine, shows
+            // each CDP connection only its own pages, so run them on Chrome.
+            .env("AGENT_BROWSER_ENGINE", "chrome")
             .env("AGENT_BROWSER_SOCKET_DIR", self.socket_dir.path())
             .env_remove("XDG_RUNTIME_DIR")
             .env_remove("AGENT_BROWSER_NAMESPACE")

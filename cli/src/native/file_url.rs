@@ -473,9 +473,10 @@ mod tests {
     #[test]
     fn mount_fails_for_missing_files() {
         let files = FileUrls::default();
-        let err = files
-            .mount("file:///definitely/not/here/agent-browser.html")
-            .unwrap_err();
+        // Built from a real directory so the URL is a local path on Windows too.
+        let missing = std::env::temp_dir().join("agent-browser-missing/not-here.html");
+        let missing_url = url::Url::from_file_path(&missing).unwrap();
+        let err = files.mount(missing_url.as_str()).unwrap_err();
         assert!(err.contains("File not found"), "{err}");
         assert!(!files.is_active());
     }
