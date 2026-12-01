@@ -72,7 +72,9 @@ pub struct CdpMessage {
     pub session_id: Option<String>,
 }
 
+// Fork: lenient decoding for providers that send string codes (error_compat.rs).
 #[derive(Debug, Clone, Deserialize)]
+#[serde(from = "super::error_compat::RawCdpError")]
 pub struct CdpError {
     pub code: Option<i64>,
     pub message: String,

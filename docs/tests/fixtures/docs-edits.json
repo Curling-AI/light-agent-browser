@@ -282,6 +282,14 @@
       {
         "from": "Comma-separated allowed domain patterns (e.g., example.com,*.example.com). Requires",
         "to": "Comma-separated allowed domain patterns (e.g., example.com,*.example.com). An empty value is rejected; unset the variable to run unrestricted. Requires"
+      },
+      {
+        "from": "<code>browserless</code>, <code>agentcore</code>, or a configured",
+        "to": "<code>browserless</code>, <code>agentcore</code>, <code>brightdata</code>, or a configured"
+      },
+      {
+        "from": "browserless, agentcore, or a configured",
+        "to": "browserless, agentcore, brightdata, or a configured"
       }
     ],
     "/plugins": [

@@ -727,6 +727,8 @@ fn daemon_config_json(opts: &DaemonOptions) -> String {
         "default_timeout": opts.default_timeout,
         "no_auto_dialog": opts.no_auto_dialog,
         "human_mode": opts.human_mode == Some(true),
+        // Fork: read back by stored_provider_read_floor.
+        "provider": opts.provider,
     })
     .to_string()
 }
@@ -1507,7 +1509,21 @@ pub(crate) fn read_timeout_for(cmd: &Value) -> Duration {
     if cmd.get("action").and_then(Value::as_str) == Some("mousemove") {
         op_ms = op_ms.max(cmd.get("duration").and_then(Value::as_u64).unwrap_or(0));
     }
-    Duration::from_millis(op_ms.saturating_add(10_000).max(30_000))
+    // Fork: attaching to Bright Data's Browser API is slow (native/brightdata.rs).
+    let floor_ms = crate::native::brightdata::read_floor_ms(cmd).unwrap_or(30_000);
+    Duration::from_millis(op_ms.saturating_add(10_000).max(floor_ms))
+}
+
+/// Fork: the read floor of the provider the session's daemon started with, so
+/// every command of a Bright Data session waits as long as the first one.
+fn stored_provider_read_floor(session: &str) -> Duration {
+    let provider = fs::read_to_string(get_config_path(session))
+        .ok()
+        .and_then(|stored| serde_json::from_str::<Value>(&stored).ok())
+        .and_then(|stored| stored.get("provider")?.as_str().map(str::to_string));
+    Duration::from_millis(
+        crate::native::brightdata::provider_read_floor_ms(provider.as_deref()).unwrap_or(0),
+    )
 }
 
 fn send_command_once(cmd: &Value, session: &str) -> Result<Response, SendError> {
@@ -1516,7 +1532,11 @@ fn send_command_once(cmd: &Value, session: &str) -> Result<Response, SendError> 
 
     let stream = connect(session).map_err(SendError::NotSent)?;
 
-    stream.set_read_timeout(Some(read_timeout_for(cmd))).ok();
+    stream
+        .set_read_timeout(Some(
+            read_timeout_for(cmd).max(stored_provider_read_floor(session)),
+        ))
+        .ok();
     stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
 
     exchange(stream, json_str.as_bytes())
