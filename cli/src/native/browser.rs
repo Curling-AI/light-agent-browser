@@ -1035,6 +1035,16 @@ impl BrowserManager {
                     Some(&session_id),
                 )
                 .await;
+        } else if let Some(params) = manager.coherent_user_agent_override().cloned() {
+            // Fork: keep the client hints of a coherent Chrome.
+            let _ = manager
+                .client
+                .send_command(
+                    "Emulation.setUserAgentOverride",
+                    Some(params),
+                    Some(&session_id),
+                )
+                .await;
         }
 
         if let Some(ref scheme) = color_scheme {
@@ -3214,6 +3224,16 @@ impl BrowserManager {
     /// Fork: whether this manager launched Lightpanda.
     fn is_lightpanda(&self) -> bool {
         matches!(self.browser_process, Some(BrowserProcess::Lightpanda(_)))
+    }
+
+    /// Fork: the per-target override that keeps the client hints of a coherent
+    /// Chrome this manager launched (`cdp/coherent.rs`). None for other engines
+    /// and for attached browsers.
+    pub(crate) fn coherent_user_agent_override(&self) -> Option<&Value> {
+        match &self.browser_process {
+            Some(BrowserProcess::Chrome(chrome)) => chrome.user_agent_override.as_ref(),
+            _ => None,
+        }
     }
 
     pub fn page_count(&self) -> usize {
