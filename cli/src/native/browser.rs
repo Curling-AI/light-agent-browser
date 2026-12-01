@@ -15,6 +15,7 @@ use super::cdp::obscura::{
 };
 use super::cdp::types::*;
 use super::element::{resolve_element_object_id, RefMap};
+use super::lightpanda_tabs;
 use super::tab_binding;
 
 /// `navigator.maxTouchPoints` reported while touch emulation is enabled.
@@ -2364,6 +2365,9 @@ impl BrowserManager {
         if keep == current {
             return Ok(result);
         }
+        if keep == TabKeep::Frozen && self.is_lightpanda() {
+            return Err(lightpanda_tabs::FROZEN_TAB_ERROR.to_string());
+        }
         if keep == TabKeep::Frozen && self.is_active_index(index) {
             return Err(
                 "Cannot freeze the active tab; switch to another tab first, then run `tab keep frozen <tab>`"
@@ -2520,7 +2524,8 @@ impl BrowserManager {
                 // (target ids can start with a letter); fall back to an
                 // exact target-id match before giving up.
                 .or_else(|| {
-                    if looks_like_target_id(name) {
+                    // Fork: Lightpanda target ids (`FID-<n>`) are label-shaped too.
+                    if looks_like_target_id(name) || lightpanda_tabs::is_target_id(name) {
                         self.find_tab_id_by_target(name)
                     } else {
                         None
@@ -2587,6 +2592,13 @@ impl BrowserManager {
 
         let target_url = url.unwrap_or("about:blank");
 
+        // Fork: Lightpanda sends a page's events to the session it
+        // auto-attached, so that session must become the tab's.
+        let mut auto_attached = self.is_lightpanda().then(|| {
+            self.client
+                .subscribe_methods(lightpanda_tabs::ATTACH_EVENTS)
+        });
+
         let result: CreateTargetResult = self
             .client
             .send_command_typed(
@@ -2597,19 +2609,30 @@ impl BrowserManager {
                 },
                 None,
             )
-            .await?;
+            .await
+            .map_err(|e| match auto_attached {
+                Some(_) => lightpanda_tabs::explain_create_target_error(e),
+                None => e,
+            })?;
 
-        let attach: AttachToTargetResult = self
-            .client
-            .send_command_typed(
-                "Target.attachToTarget",
-                &AttachToTargetParams {
-                    target_id: result.target_id.clone(),
-                    flatten: true,
-                },
-                None,
-            )
-            .await?;
+        let adopted = auto_attached
+            .as_mut()
+            .and_then(|events| lightpanda_tabs::auto_attached_session(events, &result.target_id));
+        let attach = match adopted {
+            Some(session_id) => AttachToTargetResult { session_id },
+            None => {
+                self.client
+                    .send_command_typed(
+                        "Target.attachToTarget",
+                        &AttachToTargetParams {
+                            target_id: result.target_id.clone(),
+                            flatten: true,
+                        },
+                        None,
+                    )
+                    .await?
+            }
+        };
 
         self.enable_domains(&attach.session_id).await?;
 
@@ -3186,6 +3209,11 @@ impl BrowserManager {
             activate,
         );
         true
+    }
+
+    /// Fork: whether this manager launched Lightpanda.
+    fn is_lightpanda(&self) -> bool {
+        matches!(self.browser_process, Some(BrowserProcess::Lightpanda(_)))
     }
 
     pub fn page_count(&self) -> usize {

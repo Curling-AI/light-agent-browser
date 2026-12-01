@@ -143,6 +143,28 @@ Every served file shares that one origin, so a page could `fetch()` any file the
 
 Screenshots and PDFs of a local page use the same folders: the local renderer reads the page's stylesheets and images from disk, and a remote renderer, which cannot reach them, triggers a [live capture](#live-captures) that opens the `file://` URL in a local Chrome.
 
+## Tabs
+
+Lightpanda 1.0.4 and newer serve several pages on one connection, so a Lightpanda session has tabs like a Chrome session. The pinned release is 1.0.6.
+
+```bash
+agent-browser open https://example.com
+agent-browser tab new https://example.org      # t2 becomes the active tab
+agent-browser click --new-tab @e4              # open a link in another tab
+agent-browser tab t1                           # switch back; t1 kept its state
+agent-browser tab close t2
+```
+
+The tabs share cookies and storage, and each one keeps its own page, refs, and JavaScript state. A background tab keeps running at full speed: Lightpanda does not throttle or hide it. Session setup such as `--allowed-domains` and `--headers` applies to every new tab before its first document loads, and `file://` pages open in any tab.
+
+Some things still need Chrome:
+
+- A link with `target=_blank` or a page's `window.open` does not create a tab, because Lightpanda does not report those windows over CDP. Use `click --new-tab` on the link, or `tab new` with its URL.
+- `window new` fails: Lightpanda has one browser context per session, so it cannot open a window with its own cookies and storage. Use a separate `--session` for isolated state.
+- `tab keep frozen` fails, because a Lightpanda page cannot be frozen. `tab keep live` and the default mode both leave the tab running.
+
+An older Lightpanda refuses a second tab with an error that says to upgrade; run `agent-browser install` to get the pinned release.
+
 ## Differences from Chrome
 
 Lightpanda is a purpose-built headless engine. Some Chrome-specific features are not available:
@@ -161,7 +183,9 @@ Lightpanda is a purpose-built headless engine. Some Chrome-specific features are
     <tr><td>WebGPU (<code>--webgpu</code>)</td><td>Not supported</td></tr>
     <tr><td>CA certificates (<code>--ca-cert</code>)</td><td>Not supported</td></tr>
     <tr><td>Custom launch args (<code>--args</code>)</td><td>Not supported</td></tr>
-    <tr><td>Multiple tabs (<code>tab new</code>, <code>click --new-tab</code>)</td><td>Not supported: one page per session. Use <code>open &lt;url&gt;</code>, a separate <code>--session</code>, or <code>--engine chrome</code></td></tr>
+    <tr><td>Multiple tabs (<code>tab new</code>, <code>click --new-tab</code>)</td><td>Supported with Lightpanda 1.0.4 and newer; pages a site opens itself do not become tabs (see <a href="#tabs">Tabs</a>)</td></tr>
+    <tr><td>Isolated windows (<code>window new</code>)</td><td>Not supported: one browser context per session. Use a separate <code>--session</code></td></tr>
+    <tr><td>Frozen tabs (<code>tab keep frozen</code>)</td><td>Not supported: background tabs keep running</td></tr>
     <tr><td>Screenshots</td><td>Rendered by Chrome from the Lightpanda DOM (see <a href="#screenshots">Screenshots</a>)</td></tr>
   </tbody>
 </table>

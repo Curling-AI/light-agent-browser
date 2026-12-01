@@ -18,6 +18,7 @@ New behavior is isolated in fork-only files so upstream merges rarely conflict:
 - `cli/src/native/render/`: DOM serialization, local Chrome renderer, remote client, and the `renderer serve` HTTP service; `callers.rs` verifies per-caller HMAC tokens and admits renders under per-caller limits; `metrics.rs` serves `/metrics`; `live.rs` decides and runs live captures in a short-lived local Chrome; `guard.rs` holds the untrusted-input policy the service enforces (scripts off, public http(s) subresources only)
 - `cli/src/native/file_url.rs`: `file://` pages on Lightpanda (URL mapping, allowed folders, serving files through `Fetch`)
 - `cli/src/native/cdp/coherent.rs`: Chrome without the headless markers (User-Agent, automation flag, screen)
+- `cli/src/native/lightpanda_tabs.rs`: several tabs on Lightpanda (1.0.4 and newer): adopts the session Lightpanda auto-attaches to a new tab, and explains the refusals of older builds, `window new`, and `tab keep frozen`
 - `cli/src/native/page_hit_test.rs`: names the element a ref click would reach through `document.elementFromPoint` in an isolated world, for browsers without `DOM.getNodeForLocation` (Lightpanda)
 - `cli/src/lightpanda_install.rs`: Lightpanda download for `install`
 - `docker/renderer/`: renderer container image and Kubernetes example
@@ -35,7 +36,8 @@ Upstream files carry small, self-contained hooks:
 - `cli/src/native/cdp/chrome.rs`: `coherent_fingerprint` option and its hooks in `build_chrome_args` and `launch_chrome`; `actions.rs` reads `AGENT_BROWSER_COHERENT_CHROME` in `auto_launch_inner`; `session_settings/running.rs` sets the field to `false` in `launch_options`; `doctor/chrome.rs` exposes `query_chrome_version` and bounds its stdout read by the same deadline
 - `cli/src/install.rs`: `run_install` installs Lightpanda first; Chrome install moved to `install_chrome`, which keeps upstream's `check_install_platform` guard
 - `cli/src/native/actions.rs`: `warn_if_browser_outdated` skips Lightpanda (`engine::skips_chrome_version_check`), whose `Browser.getVersion` reports a fixed Chrome product
-- `cli/src/native/actions.rs`: `handle_tab_new` and `click --new-tab` refuse a second page on Lightpanda up front (`engine::second_page_error`), since Lightpanda serves one page per CDP connection
+- `cli/src/native/browser.rs`: on Lightpanda, `tab_new` taps `Target.attachedToTarget` around `Target.createTarget` and adopts the auto-attached session instead of attaching a second one (Lightpanda sends a page's `Page.*` events only to the first session, so a load wait on the second never ends under `--allowed-domains`), and maps `TargetAlreadyLoaded`; `set_tab_keep` refuses `frozen`; `resolve_tab_ref` also matches label-shaped Lightpanda target ids (`FID-<n>`); `is_lightpanda` reads the launched process
+- `cli/src/native/actions.rs`: `handle_window_new` maps Lightpanda's single-browser-context error (`lightpanda_tabs::explain_create_context_error`)
 - `cli/src/connection.rs`: `send_command` waits for the daemon to exit after a successful `close`, so the next command starts a fresh daemon (upstream #2134; drop this hook once upstream fixes it)
 - `cli/src/main.rs`: `renderer` command, install flags, launch warning printed on stderr
 - `cli/src/output.rs`: response warnings printed for every action, help text
@@ -52,7 +54,7 @@ Upstream files carry small, self-contained hooks:
 - `test/launcher.test.mjs`: a pnpm shim test under the `light-agent-browser` package directory
 - Documentation: `README.md` (upstream's short README with the fork's sections), `skill-data/core/`, `docs/content/docs/`
 
-The upstream e2e suite assumes Chrome without naming an engine, so test builds resolve an unset engine to Chrome (see `resolve_launch_engine`). Fork behavior is covered by unit tests in `engine.rs`, `file_url.rs`, and `render/` and by `e2e_lightpanda_screenshot_renderers`, `e2e_lightpanda_opens_file_urls`, and `e2e_lightpanda_click_ref`.
+The upstream e2e suite assumes Chrome without naming an engine, so test builds resolve an unset engine to Chrome (see `resolve_launch_engine`). Fork behavior is covered by unit tests in `engine.rs`, `file_url.rs`, `lightpanda_tabs.rs`, and `render/` and by `e2e_lightpanda_screenshot_renderers`, `e2e_lightpanda_opens_file_urls`, `e2e_lightpanda_click_ref`, `e2e_lightpanda_tabs`, and `e2e_lightpanda_tab_new_with_allowed_domains`.
 
 ## Syncing with upstream
 
