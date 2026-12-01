@@ -3836,7 +3836,7 @@ mod tests {
     ) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use futures_util::{SinkExt, StreamExt};
         use std::sync::{Arc, Mutex};
-        use tokio::io::AsyncWriteExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio_tungstenite::tungstenite::Message;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3844,20 +3844,30 @@ mod tests {
         let methods = Arc::new(Mutex::new(Vec::new()));
         let recorded = methods.clone();
         tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let mut head = [0u8; 128];
-                let peeked = tokio::time::timeout(Duration::from_secs(1), async {
-                    loop {
-                        let seen = stream.peek(&mut head).await.unwrap_or(0);
-                        if seen == 0 || seen >= 17 {
-                            return seen;
-                        }
-                        tokio::task::yield_now().await;
+            while let Ok((stream, _)) = listener.accept().await {
+                // Fork: read the request head instead of peeking at it. On
+                // Windows `TcpStream::peek` came back empty, so the server
+                // dropped `/json/version` and handed `/json/list` to the
+                // WebSocket handshake, which panicked. The bytes read are
+                // replayed to the handshake.
+                let (mut reader, mut writer) = stream.into_split();
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+                let mut complete = false;
+                while let Ok(Ok(read)) =
+                    tokio::time::timeout_at(deadline, reader.read(&mut buf)).await
+                {
+                    if read == 0 {
+                        break;
                     }
-                })
-                .await
-                .unwrap_or(0);
-                if peeked == 0 {
+                    head.extend_from_slice(&buf[..read]);
+                    if head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        complete = true;
+                        break;
+                    }
+                }
+                if !complete {
                     continue;
                 }
                 if head.starts_with(b"GET /json/version") {
@@ -3870,9 +3880,10 @@ mod tests {
                         body.len(),
                         body
                     );
-                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = writer.write_all(response.as_bytes()).await;
                     continue;
                 }
+                let stream = tokio::io::join(std::io::Cursor::new(head).chain(reader), writer);
                 let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
                 let (mut tx, mut rx) = ws.split();
                 while let Some(Ok(message)) = rx.next().await {

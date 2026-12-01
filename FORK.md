@@ -45,6 +45,7 @@ Upstream files carry small, self-contained hooks:
 - `packages/@agent-browser/sandbox/mcp-tools.json`: the MCP tool catalog snapshot includes the fork's tool arguments. On a conflict, regenerate it with `pnpm mcp-tools:sync`
 - `cli/src/native/actions.rs` also lists `rendererToken` in `ENVELOPE_KEYS`, so dashboard broadcasts and recorded flows drop it
 - `cli/tests/tls_cli.rs`: the Chrome manifest trust test runs `--engine chrome install`
+- `cli/src/native/browser.rs` tests: `cdp_probe_server` reads the request head instead of peeking at it, since `TcpStream::peek` came back empty on Windows and the `resolve_cdp_target_*` tests failed there (also on upstream's CI; drop this hook once upstream fixes it)
 - `cli/tests/pin_tab_cli.rs`: `Sessions::command` sets `AGENT_BROWSER_ENGINE=chrome`, because these tests attach a second CDP client to the first session's browser and Lightpanda shows each CDP connection only its own pages. CI's `install --with-deps` installs Lightpanda, so without it the binary would default to Lightpanda there
 - `scripts/postinstall.js`: install reminder mentions Lightpanda, and the download fallback uses the fork's GitHub releases
 - `package.json`: `files` ships all of `bin/`, and there are no `optionalDependencies` on the `@agent-browser/cli-*` packages
