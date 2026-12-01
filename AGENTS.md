@@ -130,7 +130,7 @@ Runs the e2e tests that launch real headless Chrome instances and exercise the f
 Test builds resolve an unset engine to Chrome so the upstream e2e suite runs unmodified. To also run the Lightpanda e2e tests, including the screenshot renderer test (which needs Chrome too), point `LIGHTPANDA_BIN` at a Lightpanda binary:
 
 ```bash
-cd cli && LIGHTPANDA_BIN=~/.agent-browser/browsers/lightpanda-1.0.0/lightpanda cargo test e2e_lightpanda -- --ignored --test-threads=1
+cd cli && LIGHTPANDA_BIN=~/.agent-browser/browsers/lightpanda-1.0.6/lightpanda cargo test e2e_lightpanda -- --ignored --test-threads=1
 ```
 
 The e2e tests live in `cli/src/native/e2e_tests.rs` and cover: launch/close, navigation, snapshots, screenshots, form interaction, cookies, storage, tabs, element queries, viewport/emulation, domain filtering, diff, state management, error handling, and Phase 8 commands.

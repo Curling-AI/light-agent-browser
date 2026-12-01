@@ -131,7 +131,7 @@ Lightpanda has no PDF viewer. Opening a local `.pdf` relaunches the session with
 
 ### Screenshots
 
-Lightpanda has no layout engine, so its own `Page.captureScreenshot` only draws the page text. To get a real screenshot, agent-browser serializes the current Lightpanda DOM (scripts and inline event handlers removed, form values and CSSOM-inserted styles kept, password values masked), collects the page cookies, viewport, scroll position, and color scheme, and renders that in Chrome at the original URL. Selector screenshots, `--full`, `--annotate`, and JPEG all work. `--json` output reports the renderer in `data.renderer`.
+Lightpanda does not paint pages: its own `Page.captureScreenshot` draws only the page text, placed where its layout puts it. To get a real screenshot, agent-browser serializes the current Lightpanda DOM (scripts and inline event handlers removed, form values and CSSOM-inserted styles kept, password values masked), collects the page cookies, viewport, scroll position, and color scheme, and renders that in Chrome at the original URL. Selector screenshots, `--full`, `--annotate`, and JPEG all work. `--json` output reports the renderer in `data.renderer`.
 
 Choose the renderer with `--screenshot-renderer` (or `AGENT_BROWSER_SCREENSHOT_RENDERER`, or `screenshotRenderer` in config):
 
@@ -211,7 +211,7 @@ It only changes how Chrome launches and does not select Chrome: a session on Lig
 | `install --with-chrome` | Also install Chrome for Testing |
 | `AGENT_BROWSER_RENDERER_TOKEN` env | Bearer token sent to a remote renderer, and required by `renderer serve` when set |
 | `AGENT_BROWSER_RENDERER_HMAC_KEY` env | Key `renderer serve` uses to accept per-caller tokens |
-| `AGENT_BROWSER_LIGHTPANDA_VERSION` env | Lightpanda release downloaded by `install` (default `1.0.0`; `nightly` always re-downloads) |
+| `AGENT_BROWSER_LIGHTPANDA_VERSION` env | Lightpanda release downloaded by `install` (default `1.0.6`; `nightly` always re-downloads) |
 | `AGENT_BROWSER_COHERENT_CHROME` env | Launch Chrome without the headless markers (see [Coherent Chrome](#coherent-chrome)) |
 
 ## Platforms
@@ -238,7 +238,7 @@ cargo fmt -- --check
 cargo clippy
 cargo test
 cargo test e2e -- --ignored --test-threads=1   # launches real headless Chrome
-LIGHTPANDA_BIN=~/.agent-browser/browsers/lightpanda-1.0.0/lightpanda \
+LIGHTPANDA_BIN=~/.agent-browser/browsers/lightpanda-1.0.6/lightpanda \
   cargo test e2e_lightpanda -- --ignored --test-threads=1
 ```
 

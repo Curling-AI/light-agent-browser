@@ -178,7 +178,7 @@ Headless Chromium screenshots hide native scrollbars for consistent image output
 
 ### Lightpanda screenshots
 
-Lightpanda (the default engine) has no layout engine. agent-browser serializes the current DOM (scripts removed, form values and CSSOM styles kept, passwords masked) with the page cookies, viewport, scroll position, and color scheme, then renders it in Chrome at the original URL. Selector, `--full`, `--annotate`, and JPEG screenshots all work. `agent-browser pdf` goes through the same renderer and keeps the page's layout; `--screenshot-renderer native` gives Lightpanda's text-only PDF.
+Lightpanda (the default engine) does not paint pages. agent-browser serializes the current DOM (scripts removed, form values and CSSOM styles kept, passwords masked) with the page cookies, viewport, scroll position, and color scheme, then renders it in Chrome at the original URL. Selector, `--full`, `--annotate`, and JPEG screenshots all work. `agent-browser pdf` goes through the same renderer and keeps the page's layout; `--screenshot-renderer native` gives Lightpanda's text-only PDF.
 
 ```bash
 agent-browser screenshot page.png                                  # auto: local Chrome if installed, else native
@@ -742,7 +742,7 @@ AGENT_BROWSER_EXECUTABLE_PATH="/path/chrome" # Custom browser path
 AGENT_BROWSER_ENGINE="chrome"                # Engine: lightpanda (default), chrome, obscura
 AGENT_BROWSER_SCREENSHOT_RENDERER="auto"     # Lightpanda screenshots: auto, chrome, native, or renderer URL
 AGENT_BROWSER_RENDERER_TOKEN="secret"        # Bearer token for a remote renderer / renderer serve
-AGENT_BROWSER_LIGHTPANDA_VERSION="1.0.0"     # Lightpanda release downloaded by install
+AGENT_BROWSER_LIGHTPANDA_VERSION="1.0.6"     # Lightpanda release downloaded by install
 AGENT_BROWSER_EXTENSIONS="/ext1,/ext2"       # Comma-separated extension paths
 AGENT_BROWSER_INIT_SCRIPTS="/a.js,/b.js"     # Comma-separated init script paths
 AGENT_BROWSER_ENABLE="react-devtools"        # Comma-separated built-in init script features

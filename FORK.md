@@ -25,7 +25,7 @@ New behavior is isolated in fork-only files so upstream merges rarely conflict:
 
 Upstream files carry small, self-contained hooks:
 
-- `cli/src/native/actions.rs`: engine resolution in `auto_launch_inner` (the only local launch path since upstream routed `launch` through the session settings, #2387 and #2396), `engine_is_default`/`force_chrome` state and the local `.pdf` relaunch in `handle_navigate` (its `auto_launch` is boxed, or a confirmed navigate overflows the test stack), `file_urls` state (recorded `--allow-file-access` at launch, cleared on `close`, reserved URL in `handle_navigate` and `handle_tab_new`, reserved-host requests served first in the `Fetch` handler, its pattern in `build_fetch_patterns`, `session_setup_pending`, and `apply_session_setup`, and `file://` shown in every response through `execute_command`), `rendererReason` in screenshot and pdf responses, `pending_launch_warning` and `screenshot_renderer` state, screenshot and diff screenshot routed through `render::capture_screenshot`, `pdf` routed through `render::capture_pdf`, renderer shutdown on `close`, and `handle_launch_with_deadline` boxing the launch future (with the fork's hooks it overflows a 2 MB stack in debug builds)
+- `cli/src/native/actions.rs`: engine resolution in `auto_launch_inner` (the only local launch path since upstream routed `launch` through the session settings, #2387 and #2396), `engine_is_default`/`force_chrome` state and the local `.pdf` relaunch in `handle_navigate` (its `auto_launch` is boxed, or a confirmed navigate overflows the test stack), `file_urls` state (recorded `--allow-file-access` at launch, cleared on `close`, reserved URL in `handle_navigate` and `handle_tab_new`, reserved-host requests served first in the `Fetch` handler, its pattern in `build_fetch_patterns`, `session_setup_pending`, and `apply_session_setup`, and `file://` shown in every response through `execute_command`), `rendererReason` in screenshot and pdf responses, `pending_launch_warning` and `screenshot_renderer` state, screenshot and diff screenshot routed through `render::capture_screenshot`, `pdf` routed through `render::capture_pdf` (the save path comes from upstream's `pdf_save_path`), renderer shutdown on `close`, and `handle_launch_with_deadline_prepared` boxing the launch future (with the fork's hooks it overflows a 2 MB stack in debug builds)
 - `cli/src/native/mod.rs`: module registration
 - `cli/src/native/click_point.rs`: `hit_test` falls back to `page_hit_test::element_at_point` when the browser does not implement `DOM.getNodeForLocation`. Upstream confirms every ref click with that method (#2611), and without the fallback `click`, `dblclick`, `hover`, and `check` on a ref fail on Lightpanda
 - `cli/src/native/browser.rs`: `validate_lightpanda_options` accepts `--allow-file-access`
@@ -33,7 +33,7 @@ Upstream files carry small, self-contained hooks:
 - `cli/src/native/cdp/lightpanda.rs`: `find_lightpanda` also checks the install directory
 - `cli/src/native/cdp/chrome.rs`: the "Chrome cache directory" warning ignores Lightpanda entries
 - `cli/src/native/cdp/chrome.rs`: `coherent_fingerprint` option and its hooks in `build_chrome_args` and `launch_chrome`; `actions.rs` reads `AGENT_BROWSER_COHERENT_CHROME` in `auto_launch_inner`; `session_settings/running.rs` sets the field to `false` in `launch_options`; `doctor/chrome.rs` exposes `query_chrome_version` and bounds its stdout read by the same deadline
-- `cli/src/install.rs`: `run_install` installs Lightpanda first; Chrome install moved to `install_chrome`
+- `cli/src/install.rs`: `run_install` installs Lightpanda first; Chrome install moved to `install_chrome`, which keeps upstream's `check_install_platform` guard
 - `cli/src/native/actions.rs`: `warn_if_browser_outdated` skips Lightpanda (`engine::skips_chrome_version_check`), whose `Browser.getVersion` reports a fixed Chrome product
 - `cli/src/native/actions.rs`: `handle_tab_new` and `click --new-tab` refuse a second page on Lightpanda up front (`engine::second_page_error`), since Lightpanda serves one page per CDP connection
 - `cli/src/connection.rs`: `send_command` waits for the daemon to exit after a successful `close`, so the next command starts a fresh daemon (upstream #2134; drop this hook once upstream fixes it)
@@ -61,7 +61,7 @@ git remote add upstream https://github.com/vercel-labs/agent-browser.git   # onc
 git fetch upstream
 git merge upstream/main          # or: git rebase upstream/main
 cd cli && cargo test && cargo clippy --all-targets
-LIGHTPANDA_BIN=~/.agent-browser/browsers/lightpanda-1.0.0/lightpanda \
+LIGHTPANDA_BIN=~/.agent-browser/browsers/lightpanda-1.0.6/lightpanda \
   cargo test e2e_lightpanda -- --ignored --test-threads=1
 ```
 

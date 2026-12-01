@@ -2999,7 +2999,7 @@ saves to a temporary directory with a generated filename.
 Headless Chromium screenshots hide native scrollbars for consistent image output.
 Pass --hide-scrollbars false when launching to keep native scrollbars visible.
 
-Lightpanda has no layout engine. With the Lightpanda engine, the current DOM
+Lightpanda does not paint pages. With the Lightpanda engine, the current DOM
 (scripts removed, form values kept) and the page cookies are rendered by a
 Chrome renderer chosen with --screenshot-renderer. JSON output reports which
 renderer was used in data.renderer.
@@ -4126,7 +4126,7 @@ Options:
   --engine chrome      Install only Chrome for Testing (previous behavior)
 
 Environment:
-  AGENT_BROWSER_LIGHTPANDA_VERSION  Lightpanda release to install (default: 1.0.0;
+  AGENT_BROWSER_LIGHTPANDA_VERSION  Lightpanda release to install (default: 1.0.6;
                                     "nightly" always re-downloads)
 
 Examples:

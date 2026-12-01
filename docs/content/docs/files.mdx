@@ -65,7 +65,7 @@ Screenshot defaults can also be configured with:
   </tbody>
 </table>
 
-With Lightpanda, the default engine, screenshots are rendered by Chrome from the current DOM and page cookies, because Lightpanda has no layout engine. `--json` output reports the renderer in `data.renderer`. While `--allowed-domains` is active, Chrome rendering is disabled: `auto` falls back to the native text render, and `chrome` or a renderer URL returns an error. The renderer fetches subresources directly, not through the session's `--proxy`. See [Lightpanda screenshots](/engines/lightpanda#screenshots) for renderer modes, limitations, and the shared renderer service.
+With Lightpanda, the default engine, screenshots are rendered by Chrome from the current DOM and page cookies, because Lightpanda does not paint styles, images, or form controls. `--json` output reports the renderer in `data.renderer`. While `--allowed-domains` is active, Chrome rendering is disabled: `auto` falls back to the native text render, and `chrome` or a renderer URL returns an error. The renderer fetches subresources directly, not through the session's `--proxy`. See [Lightpanda screenshots](/engines/lightpanda#screenshots) for renderer modes, limitations, and the shared renderer service.
 
 ## Local files
 

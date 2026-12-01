@@ -88,7 +88,7 @@ A click or dblclick result includes `dialogOpened: true` when a page dialog inte
 
 Headless Chromium screenshots hide native scrollbars for consistent image output. Pass `--hide-scrollbars false` when launching to keep native scrollbars visible.
 
-Lightpanda, the default engine, has no layout engine. With Lightpanda, `screenshot` and `diff screenshot` render the current DOM and page cookies in Chrome, chosen with `--screenshot-renderer` (`auto`, `chrome`, `native`, or a remote renderer URL). `--json` output reports the renderer in `data.renderer`. While `--allowed-domains` is active, Chrome rendering is disabled (`auto` uses `native`; `chrome` or a renderer URL errors), and the renderer fetches subresources directly rather than through `--proxy`. See [Lightpanda screenshots](/engines/lightpanda#screenshots).
+Lightpanda, the default engine, does not paint pages. With Lightpanda, `screenshot` and `diff screenshot` render the current DOM and page cookies in Chrome, chosen with `--screenshot-renderer` (`auto`, `chrome`, `native`, or a remote renderer URL). `--json` output reports the renderer in `data.renderer`. While `--allowed-domains` is active, Chrome rendering is disabled (`auto` uses `native`; `chrome` or a renderer URL errors), and the renderer fetches subresources directly rather than through `--proxy`. See [Lightpanda screenshots](/engines/lightpanda#screenshots).
 
 ## Get info
 
@@ -621,7 +621,7 @@ agent-browser install --with-deps      # Also install Chrome and its Linux syste
 agent-browser --engine chrome install  # Install only Chrome (previous behavior)
 ```
 
-Lightpanda is downloaded into `~/.agent-browser/browsers/lightpanda-<version>/` on macOS and Linux (x86_64 and ARM64). On Windows, `install` installs Chrome instead. Set `AGENT_BROWSER_LIGHTPANDA_VERSION` to choose a release (default `1.0.0`; `nightly` always re-downloads). See [Installation](/installation#browser-binaries).
+Lightpanda is downloaded into `~/.agent-browser/browsers/lightpanda-<version>/` on macOS and Linux (x86_64 and ARM64). On Windows, `install` installs Chrome instead. Set `AGENT_BROWSER_LIGHTPANDA_VERSION` to choose a release (default `1.0.6`; `nightly` always re-downloads). See [Installation](/installation#browser-binaries).
 
 ## Screenshot renderer
 

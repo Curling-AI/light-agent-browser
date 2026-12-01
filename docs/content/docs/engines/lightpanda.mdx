@@ -19,7 +19,7 @@ agent-browser install --with-deps     # Lightpanda plus Chrome and its Linux sys
 
 Prebuilt binaries are downloaded for macOS and Linux on x86_64 and ARM64. On Windows, which has no Lightpanda build, `install` installs Chrome instead.
 
-The pinned release is `1.0.0`. Set `AGENT_BROWSER_LIGHTPANDA_VERSION` to install a different release. The value `nightly` always downloads a fresh build:
+The pinned release is `1.0.6`. Set `AGENT_BROWSER_LIGHTPANDA_VERSION` to install a different release. The value `nightly` always downloads a fresh build:
 
 ```bash
 AGENT_BROWSER_LIGHTPANDA_VERSION=nightly agent-browser install
@@ -170,7 +170,7 @@ When the engine is the default, these options switch the launch to Chrome with a
 
 ## Screenshots
 
-Lightpanda has no layout engine, so its own `Page.captureScreenshot` only draws the page text and only produces PNG. To get a real screenshot, agent-browser renders the Lightpanda page in Chrome:
+Lightpanda does not paint pages. Its own `Page.captureScreenshot` draws only the page text, placed where its layout puts it, and only produces PNG. To get a real screenshot, agent-browser renders the Lightpanda page in Chrome:
 
 1. It serializes the current Lightpanda DOM. Scripts and inline `on*` event handlers are removed, form values are kept, rules inserted through the CSSOM are inlined, and password values are masked.
 2. It collects the page cookies (`Network.getCookies` for the page URL), the viewport, the scroll position, and the `prefers-color-scheme` setting.

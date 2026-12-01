@@ -2,9 +2,9 @@
 //!
 //! Upstream confirms every ref click by asking the browser which node would
 //! receive a press at the click point (`click_point.rs`). Lightpanda, the
-//! default engine here, has no layout engine and does not implement
-//! `DOM.getNodeForLocation`, so without this fallback every `click @ref`
-//! fails. Lightpanda delivers input events to the element that
+//! default engine here, does not implement `DOM.getNodeForLocation`, so
+//! without this fallback every `click @ref` fails. Lightpanda delivers input
+//! events to the element that
 //! `document.elementFromPoint` returns for the same point, so that call names
 //! the receiver instead. It runs in an isolated world, where page script cannot
 //! redefine `elementFromPoint`.
