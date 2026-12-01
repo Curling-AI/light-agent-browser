@@ -111,7 +111,8 @@ agent-browser snapshot -i
 # Click triggers page change
 agent-browser click @e1
 
-# Re-snapshot after navigation to get new refs
+# Re-snapshot after navigation to get new refs. A ref from the previous
+# page fails with "Ref @e1 is from a document that is no longer loaded" instead of acting.
 agent-browser snapshot -i
 # @e2 [heading] "Page 2"  ← New element, new ref
 ```
@@ -205,7 +206,7 @@ agent-browser click @e5
 ```
 
 **Key details:**
-- Only one level of iframe nesting is expanded (iframes within iframes are not recursed)
+- Nested iframes are expanded up to 4 levels deep
 - Cross-origin iframes that block accessibility tree access are silently skipped
 - Empty iframes or iframes with no interactive content are omitted from the output
 - A cross-origin frame can share the page's renderer process, for example two ports on the same host. That frame has no CDP session of its own, so agent-browser takes the ref's press point from the browser's own box geometry, which stays correct across origin boundaries, frame nesting, and transformed frames. The browser then names the element and frame that would receive that exact point, and the click is refused unless the receiver is the ref itself, an element inside it, a label for it, or the frame the ref embeds
