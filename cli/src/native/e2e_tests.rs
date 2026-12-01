@@ -1475,6 +1475,129 @@ async fn e2e_lightpanda_auto_launch_can_open_page() {
     assert_eq!(get_data(&resp)["closed"], true);
 }
 
+/// Turns human mode off when a test ends, even when it fails.
+struct HumanModeGuard;
+
+impl HumanModeGuard {
+    fn on() -> Self {
+        super::human::set_enabled(true);
+        HumanModeGuard
+    }
+}
+
+impl Drop for HumanModeGuard {
+    fn drop(&mut self) {
+        super::human::set_enabled(false);
+    }
+}
+
+/// Human mode (human.rs): key presses with gaps and Shift, a held button off
+/// the element's center, wheel scrolling, and the coherent Chrome fingerprint.
+#[tokio::test]
+#[ignore]
+async fn e2e_human_mode_input_looks_human() {
+    let _human = HumanModeGuard::on();
+    let mut state = DaemonState::new();
+    assert_eq!(state.input_mode, "human");
+    let resp = execute_command(
+        &json!({ "id": "1", "action": "launch", "headless": true }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let page = r#"<!doctype html><meta charset="utf-8"><style>body{height:3000px} button{width:200px;height:60px;margin:40px}</style>
+<button>Press me</button><br><input aria-label="Name"><br><textarea aria-label="Notes"></textarea>
+<script>
+window.log = {moves: 0, wheel: 0, keys: 0, shifts: 0, clicks: []};
+let down = 0;
+addEventListener('mousemove', () => log.moves++, true);
+addEventListener('wheel', () => log.wheel++, true);
+addEventListener('keydown', e => e.key === 'Shift' ? log.shifts++ : log.keys++, true);
+const b = document.querySelector('button');
+b.addEventListener('mousedown', () => { down = performance.now(); });
+b.addEventListener('mouseup', e => { const r = b.getBoundingClientRect(); log.clicks.push({held: performance.now() - down, dx: e.clientX - (r.left + r.width / 2), dy: e.clientY - (r.top + r.height / 2)}); });
+</script>"#;
+    let url = format!("data:text/html,{}", urlencoding::encode(page));
+    let resp = execute_command(
+        &json!({ "id": "2", "action": "navigate", "url": url }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(&json!({ "id": "3", "action": "snapshot" }), &mut state).await;
+    assert_success(&resp);
+    for (id, cmd) in [
+        ("4", json!({ "action": "click", "selector": "@e1" })),
+        ("5", json!({ "action": "click", "selector": "@e1" })),
+        ("6", json!({ "action": "click", "selector": "@e1" })),
+        (
+            "7",
+            json!({ "action": "fill", "selector": "@e2", "value": "Hello World!" }),
+        ),
+        (
+            "8",
+            json!({ "action": "type", "selector": "@e3", "text": "ação ok" }),
+        ),
+        (
+            "9",
+            json!({ "action": "scroll", "direction": "down", "amount": 450 }),
+        ),
+    ] {
+        let mut cmd = cmd;
+        cmd["id"] = json!(id);
+        let resp = execute_command(&cmd, &mut state).await;
+        assert_success(&resp);
+    }
+
+    let log = evaluate_value(&mut state, "JSON.stringify(log)").await;
+    let log: Value = serde_json::from_str(log.as_str().unwrap()).unwrap();
+    let clicks = log["clicks"].as_array().unwrap();
+    assert_eq!(clicks.len(), 3, "{log}");
+    for click in clicks {
+        assert!(click["held"].as_f64().unwrap() >= 40.0, "{log}");
+        assert!(click["dx"].as_f64().unwrap().abs() <= 41.0, "{log}");
+        assert!(click["dy"].as_f64().unwrap().abs() <= 13.0, "{log}");
+    }
+    assert!(
+        clicks
+            .iter()
+            .any(|c| c["dx"].as_f64().unwrap().abs() >= 1.0
+                || c["dy"].as_f64().unwrap().abs() >= 1.0),
+        "three presses on the exact center: {log}"
+    );
+    assert!(log["moves"].as_u64().unwrap() > 3, "{log}");
+    // "Hello World!" is 12 keys; "ação ok" types a, o, space, o, k as keys.
+    assert_eq!(log["keys"], 17, "{log}");
+    assert_eq!(log["shifts"], 3, "{log}");
+    assert_eq!(log["wheel"], 5, "{log}");
+    assert_evaluate(
+        &mut state,
+        "10",
+        "document.querySelector('input').value",
+        json!("Hello World!"),
+    )
+    .await;
+    assert_evaluate(
+        &mut state,
+        "11",
+        "document.querySelector('textarea').value",
+        json!("ação ok"),
+    )
+    .await;
+    assert_evaluate(&mut state, "12", "scrollY > 0", json!(true)).await;
+    assert_evaluate(&mut state, "13", "navigator.webdriver", json!(false)).await;
+    assert_evaluate(
+        &mut state,
+        "14",
+        "navigator.userAgent.includes('Headless')",
+        json!(false),
+    )
+    .await;
+
+    let resp = execute_command(&json!({ "id": "15", "action": "close" }), &mut state).await;
+    assert_success(&resp);
+}
+
 /// Anti-bot checks read the first request of a page, and a popup's goes out
 /// before the daemon can attach to it, so a per-target override would miss it.
 /// The daemon's own tabs also keep the client hints the UA flag drops.

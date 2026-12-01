@@ -2060,6 +2060,7 @@ fn main() {
         cdp_headers: flags.cdp_headers.as_deref(),
         no_auto_dialog: flags.no_auto_dialog,
         plugins: Some(plugin_registry_json.as_str()),
+        human_mode: flags.human_mode,
     };
 
     let is_close = cmd.get("action").and_then(|v| v.as_str()) == Some("close");

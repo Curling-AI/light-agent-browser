@@ -772,7 +772,12 @@ async fn fill_steps(control: &mut impl FormControl, value: &str) -> Result<FormO
 
     focus_target(control, "filled", true).await?;
     clear_control(control, "filled").await?;
-    control.insert_text(value).await?;
+    if super::human::fill_types(value) {
+        // Fork: human mode types the value key by key (human.rs).
+        control.type_text(value, None).await?;
+    } else {
+        control.insert_text(value).await?;
+    }
 
     let read = read_after(probe(control)).await?;
     let warning = match &read {

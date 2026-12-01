@@ -2835,6 +2835,7 @@ const MCP_EXTRA_ARGS_GLOBALS: &[&str] = &[
     "--color-scheme",
     "--engine",
     "--input-mode",
+    "--human-mode",
     "--screenshot-quality",
     "--screenshot-format",
 ];
@@ -6931,6 +6932,18 @@ mod tests {
         let payload: Value = serde_json::from_str(&args[5]).unwrap();
         assert_eq!(payload["siteKey"], "abc");
         assert_eq!(payload["url"], "https://example.com");
+    }
+
+    #[test]
+    fn human_mode_extra_args_use_the_canonical_cli_parser() {
+        let guard = crate::test_utils::EnvGuard::new(&[crate::native::human::ENV]);
+        guard.remove(crate::native::human::ENV);
+        let arguments = json!({"extraArgs": ["--human-mode"]});
+        let args = cli_tool_args(&arguments, vec!["open".to_string()], None).unwrap();
+        assert_eq!(crate::flags::parse_flags(&args).human_mode, Some(true));
+        let arguments = json!({"extraArgs": ["--human-mode", "false"]});
+        let args = cli_tool_args(&arguments, vec!["open".to_string()], None).unwrap();
+        assert_eq!(crate::flags::parse_flags(&args).human_mode, Some(false));
     }
 
     #[test]

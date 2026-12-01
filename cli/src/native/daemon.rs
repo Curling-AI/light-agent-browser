@@ -35,6 +35,8 @@ pub async fn run_daemon(session: &str) {
         eprintln!("{}", session_name_error(session));
         process::exit(1);
     }
+    // Fork: human mode is fixed for the daemon's lifetime.
+    super::human::init_from_env();
 
     let socket_dir = get_daemon_socket_dir();
     if !socket_dir.exists() {

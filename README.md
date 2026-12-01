@@ -201,6 +201,10 @@ docker run --rm -p 9300:9300 -e AGENT_BROWSER_RENDERER_TOKEN=change-me agent-bro
 
 It only changes how Chrome launches and does not select Chrome: a session on Lightpanda stays there until it moves to Chrome.
 
+## Human mode
+
+`--human-mode` (or `AGENT_BROWSER_HUMAN_MODE=1`) runs the session on Chrome with the coherent fingerprint above and makes its input look human: clicks on refs press a random point in the middle of the element and hold the button, `type` and `fill` press real keys with a typist's gaps, and `scroll` turns the mouse wheel over the target. Set it with the first command of a session. See [Human mode](https://agent-browser.dev/engines/chrome#human-mode).
+
 ## Fork options
 
 | Option | Description |

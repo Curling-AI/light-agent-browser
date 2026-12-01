@@ -198,7 +198,8 @@ async fn content_quad_center(
 fn largest_quad_center(quads: impl Iterator<Item = [f64; 8]>) -> Option<ClickPoint> {
     quads
         .max_by(|left, right| quad_area(left).total_cmp(&quad_area(right)))
-        .map(|quad| quad_center(&quad))
+        // Fork: human mode presses off the exact center (human.rs).
+        .map(|quad| super::human::aim(&quad).unwrap_or_else(|| quad_center(&quad)))
 }
 
 fn quad(value: &Value) -> Option<[f64; 8]> {
