@@ -1,8 +1,25 @@
 # light-agent-browser
 
-## 0.40.1
+## 0.41.0
 
 <!-- release:start -->
+### New Features
+
+- **Several tabs on Lightpanda** - `tab new`, `click --new-tab`, `tab <ref>`, `tab list`, and `tab close` now work on Lightpanda, from the CLI and from MCP, instead of failing with "Lightpanda opens one page per session". Each tab keeps its own page and JavaScript state, the tabs share cookies and storage, and background tabs keep running at full speed. Session setup such as `--allowed-domains` and `--headers` applies to new tabs, and `tab <targetId>` accepts Lightpanda target ids. Three things still need Chrome, and each now fails with an error that says what to do: a link with `target=_blank` or a page's `window.open` does not create a tab (use `click --new-tab`), `window new` cannot open an isolated window, and `tab keep frozen` cannot freeze a tab. Tabs need Lightpanda 1.0.4 or newer; an older build refuses a second tab with an error that says to run `agent-browser install` (#32)
+
+### Improvements
+
+- **Lightpanda 1.0.6** - `agent-browser install` now downloads Lightpanda 1.0.6 instead of 1.0.0 (#31). Run it after upgrading: until then the installed 1.0.0 keeps working, with one tab per session. Lightpanda's own screenshots now place the page text where its layout puts it, but they still draw no styles, images, or form controls, so `--screenshot-renderer auto` keeps rendering Lightpanda pages in Chrome
+- **Upstream sync** - Merged upstream agent-browser v0.44.0, v0.45.0, and the fixes published after it with a merge commit (#31). Highlights: a Firefox engine over WebDriver BiDi (`--engine firefox`, or attach with `--cdp`) (#2205, #2227), a Ladybird provider (#2721), refs from a replaced document fail instead of acting on the wrong element (#2685), `fill`, `type`, `check`, `uncheck`, and `select` check their target first (#2687), `frame` resolves iframes by selector or ref and commands run inside the selected frame (#2737, #2738, #2739), an allowlist that lists no domain is an error (#2683), MCP tool arguments can no longer be read as global flags (#2681), and `install --with-chrome` works on Linux ARM64 (#2773)
+- **Engine docs** - The help, docs, and core skill list `firefox` next to the Lightpanda default, and no longer say Lightpanda has no layout engine: it does not paint pages, which is why screenshots go through Chrome (#31)
+
+### Contributors
+
+- @m4n3z40
+<!-- release:end -->
+
+## 0.40.1
+
 ### Bug Fixes
 
 - Fixed **`click`, `dblclick`, `hover`, and `check` on a ref failing on Lightpanda** - The upstream sync in 0.40.0 brought a check that confirms each ref click with the browser before pressing (vercel-labs/agent-browser#2611). It relies on `DOM.getNodeForLocation`, which Lightpanda does not implement, so these commands failed with `Cannot confirm which element would receive a click` from the CLI and from MCP. On browsers without that method, the check now uses `document.elementFromPoint` in an isolated world, which names the same element Lightpanda delivers the press to. Commands that take a CSS selector were not affected (#29)
@@ -10,7 +27,6 @@
 ### Contributors
 
 - @m4n3z40
-<!-- release:end -->
 
 ## 0.40.0
 
