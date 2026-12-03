@@ -514,6 +514,9 @@ pub struct DaemonOptions<'a> {
     pub cdp_headers: Option<&'a str>,
     pub no_auto_dialog: bool,
     pub plugins: Option<&'a str>,
+    /// Fork: the daemon reads it once at start (native/human.rs). None keeps
+    /// a running daemon's mode, and starts a new one without it.
+    pub human_mode: Option<bool>,
 }
 
 impl DaemonOptions<'static> {
@@ -558,13 +561,23 @@ impl DaemonOptions<'static> {
             cdp_headers: None,
             no_auto_dialog: false,
             plugins: None,
+            human_mode: None,
         }
     }
 }
 
 fn apply_daemon_env(cmd: &mut Command, session: &str, opts: &DaemonOptions) {
     cmd.env("AGENT_BROWSER_DAEMON", "1")
-        .env("AGENT_BROWSER_SESSION", session);
+        .env("AGENT_BROWSER_SESSION", session)
+        // Fork: set either way, so `--human-mode false` beats an inherited "1".
+        .env(
+            crate::native::human::ENV,
+            if opts.human_mode == Some(true) {
+                "1"
+            } else {
+                "0"
+            },
+        );
 
     if opts.headed {
         cmd.env("AGENT_BROWSER_HEADED", "1");
@@ -713,6 +726,7 @@ fn daemon_config_json(opts: &DaemonOptions) -> String {
         "idle_timeout": opts.idle_timeout,
         "default_timeout": opts.default_timeout,
         "no_auto_dialog": opts.no_auto_dialog,
+        "human_mode": opts.human_mode == Some(true),
     })
     .to_string()
 }
@@ -720,13 +734,20 @@ fn daemon_config_json(opts: &DaemonOptions) -> String {
 /// Whether the running daemon's stored config satisfies this invocation.
 /// Only `debug` needs a restart: it redirects the daemon's stderr at startup.
 /// Every other option is a session setting the daemon applies in place when
-/// the command carries it.
+/// the command carries it. Fork: an explicit `human_mode` also needs one,
+/// since the daemon reads it once at start; a config without it ran without
+/// human mode.
 fn daemon_config_compatible(stored: &str, opts: &DaemonOptions) -> bool {
     let Ok(stored) = serde_json::from_str::<Value>(stored) else {
         // Config from an older CLI is a bare hash: compare it exactly.
-        return stored.trim() == daemon_config_fingerprint(opts);
+        return stored.trim() == daemon_config_fingerprint(opts) && opts.human_mode != Some(true);
     };
+    let human_mode = stored
+        .get("human_mode")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     stored.get("debug") == Some(&Value::Bool(opts.debug))
+        && opts.human_mode.is_none_or(|wanted| wanted == human_mode)
 }
 
 /// Default timeout the session's running daemon was started with, so a
@@ -1954,6 +1975,7 @@ mod tests {
             cdp_headers: None,
             no_auto_dialog,
             plugins: None,
+            human_mode: None,
         }
     }
 
@@ -2136,6 +2158,29 @@ mod tests {
 
         let bare_daemon = daemon_config_json(&test_daemon_options(None, false, None));
         assert!(daemon_config_compatible(&bare_daemon, &changed));
+    }
+
+    #[test]
+    fn test_daemon_config_human_mode_restarts_only_when_named() {
+        let mut human = test_daemon_options(None, false, None);
+        human.human_mode = Some(true);
+        let stored = daemon_config_json(&human);
+        let plain = daemon_config_json(&test_daemon_options(None, false, None));
+
+        // A command that names neither value keeps the running daemon.
+        let unnamed = test_daemon_options(None, false, None);
+        assert!(daemon_config_compatible(&stored, &unnamed));
+        assert!(daemon_config_compatible(&plain, &unnamed));
+        // A command that names the other value restarts it.
+        assert!(daemon_config_compatible(&stored, &human));
+        assert!(!daemon_config_compatible(&plain, &human));
+        let mut off = test_daemon_options(None, false, None);
+        off.human_mode = Some(false);
+        assert!(!daemon_config_compatible(&stored, &off));
+        assert!(daemon_config_compatible(&plain, &off));
+        // A config written before the option ran without human mode.
+        assert!(!daemon_config_compatible(r#"{"debug":false}"#, &human));
+        assert!(daemon_config_compatible(r#"{"debug":false}"#, &off));
     }
 
     #[test]

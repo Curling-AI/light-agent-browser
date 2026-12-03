@@ -117,6 +117,9 @@ pub fn resolve_engine_with(
 
 /// Returns the first launch option Lightpanda cannot honor, if any.
 pub fn chrome_only_option(options: &LaunchOptions) -> Option<&'static str> {
+    if super::human::enabled() {
+        return Some(super::human::FLAG);
+    }
     if !options.headless {
         return Some("--headed");
     }

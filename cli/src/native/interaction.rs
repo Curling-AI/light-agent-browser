@@ -349,7 +349,9 @@ pub async fn type_text_into_active_context(
     text: &str,
     delay_ms: Option<u64>,
 ) -> Result<(), String> {
-    let delay = delay_ms.unwrap_or(0);
+    // Fork: human mode paces and presses keys (human.rs); otherwise the gap is
+    // the explicit delay or none.
+    let typist = super::human::Typist::new(text.chars().count(), delay_ms);
 
     for ch in text.chars() {
         if matches!(ch, '\n' | '\r' | '\t') {
@@ -388,6 +390,8 @@ pub async fn type_text_into_active_context(
                     Some(session_id),
                 )
                 .await?;
+        } else if super::human::press_char(client, session_id, ch, &typist).await? {
+            // Fork: typed as a key press in human mode.
         } else {
             // VS Code/Electron webviews reject repeated dispatchKeyEvent calls
             // carrying printable `text`. Insert printable characters directly
@@ -403,8 +407,9 @@ pub async fn type_text_into_active_context(
                 .await?;
         }
 
-        if delay > 0 {
-            tokio::time::sleep(tokio::time::Duration::from_millis(delay)).await;
+        let gap = typist.gap(ch);
+        if !gap.is_zero() {
+            tokio::time::sleep(gap).await;
         }
     }
 
@@ -1065,14 +1070,18 @@ async fn dispatch_click(
         if matches!(current, ClickPhase::Press(_)) {
             button_pressed = true;
         }
-        if dispatch_mouse_or_dialog(
+        let opened = dispatch_mouse_or_dialog(
             client,
             session_id,
             accept_sessions,
             &current.event(&spec, x, y),
         )
-        .await?
-        {
+        .await?;
+        if !opened {
+            // Fork: human mode pauses between move, press and release (human.rs).
+            super::human::after_click_phase(matches!(current, ClickPhase::Press(_))).await;
+        }
+        if opened {
             return Ok(ClickResult {
                 position: (x, y),
                 dialog_opened: true,

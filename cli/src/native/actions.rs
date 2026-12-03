@@ -1089,7 +1089,7 @@ impl DaemonState {
             fetch_handler_task: None,
             dialog_handler_task: None,
             mouse_state: MouseState::default(),
-            input_mode: "instant".to_string(),
+            input_mode: super::human::default_input_mode().to_string(),
             pending_dialog: None,
             undelivered_wedge: None,
             pending_action_warning: None,
@@ -5901,7 +5901,7 @@ async fn launch_browser_from_settings(
     prepared: Option<AttachConnection>,
 ) -> Result<Value, String> {
     let mut options = state.settings.launch_options();
-    options.coherent_fingerprint = coherent_fingerprint_from_env();
+    options.coherent_fingerprint = coherent_fingerprint_from_env() || super::human::enabled();
     let effective_ca_cert = state.effective_ca_cert.clone();
     apply_effective_ca_cert(&mut options, &effective_ca_cert);
     if state.settings.engine().as_deref() == Some("firefox") {
@@ -6198,6 +6198,7 @@ async fn launch_browser_from_settings(
 
     apply_launch_mutator_plugins(state, &mut options, plugins).await?;
     let engine_choice = super::engine::resolve_launch_engine(engine.as_deref(), &options);
+    super::human::check_engine(&engine_choice.engine)?;
     state.pending_launch_warning = engine_choice.warning();
     state.engine_is_default = super::engine::is_unset(engine.as_deref());
     state.file_urls.set_allow_any(options.allow_file_access);
@@ -9617,6 +9618,10 @@ async fn handle_scroll(cmd: &Value, state: &mut DaemonState) -> Result<Value, St
         }
     }
 
+    if super::human::enabled() {
+        // Fork: human mode turns the mouse wheel over the target (human.rs).
+        return super::human::scroll(state, selector, dx, dy).await;
+    }
     interaction::scroll(
         &mgr.client,
         &session_id,
@@ -18219,7 +18224,7 @@ pub(crate) fn plan_pointer_move(
 /// one clock so Chrome's response time counts toward the requested duration
 /// instead of being added to every step's delay.
 #[allow(clippy::too_many_arguments)]
-async fn move_mouse_interpolated(
+pub(super) async fn move_mouse_interpolated(
     client: &CdpClient,
     session_id: &str,
     mouse_state: &mut MouseState,

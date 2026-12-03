@@ -628,6 +628,7 @@ agent-browser --proxy-bypass <hosts>  # Hosts to bypass proxy
 agent-browser --headers <json> ...    # HTTP headers scoped to URL's origin
 agent-browser --executable-path <p>   # Custom browser executable
 agent-browser --engine <name> ...     # lightpanda (default; falls back to chrome), chrome, firefox, obscura
+agent-browser --human-mode ...        # Chrome with human-like clicks, typing, scrolling and no headless markers; first command of a session
 agent-browser --screenshot-renderer <m> # Lightpanda screenshots: auto, chrome, native, or renderer URL
 agent-browser --args "--a,--b=x,y"    # Launch args; commas inside a value are kept
 agent-browser --extension <path> ...  # Load browser extension (repeatable)
@@ -749,6 +750,7 @@ AGENT_BROWSER_ENABLE="react-devtools"        # Comma-separated built-in init scr
 AGENT_BROWSER_HIDE_SCROLLBARS="false"        # Keep native scrollbars visible in headless Chromium screenshots
 AGENT_BROWSER_WEBGPU="1"                     # Enable the WebGPU launch preset (see references/webgpu.md)
 AGENT_BROWSER_NO_XVFB="1"                    # Disable automatic Xvfb for headed mode on displayless Linux
+AGENT_BROWSER_HUMAN_MODE="1"                 # Same as --human-mode
 AGENT_BROWSER_COHERENT_CHROME="1"            # Launch Chrome without the headless markers (automation flag, 800x600 screen, headless UA; keeps client hints). Does not move a session off Lightpanda
 AGENT_BROWSER_NO_VERSION_CHECK="1"           # Skip the outdated-Chrome CVE check and its request to Google
 AGENT_BROWSER_PROVIDER="browserbase"         # Browser provider or configured provider plugin
