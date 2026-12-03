@@ -1,8 +1,24 @@
 # light-agent-browser
 
-## 0.41.0
+## 0.42.0
 
 <!-- release:start -->
+### New Features
+
+- **Human mode** - `--human-mode`, or `AGENT_BROWSER_HUMAN_MODE=1`, makes a session's input look like a person at a desktop Chrome, for sites whose anti-bot checks watch how input arrives. A click on a ref lands on a random point in the middle 40% of the element after a pause, with the button held 55 to 140 ms. `type` and `fill` press a key for each character a US keyboard types, 40 to 120 ms apart, and `scroll` moves the pointer over the target and turns the wheel. The session runs on Chrome with the coherent fingerprint: an unset engine resolves to Chrome, and `--engine lightpanda`, `firefox`, or `obscura` is refused. Human input is slow: on Chrome 158, a click, a fill, a type, and a scroll took 4.6 s instead of 46 ms, so turn it on only for sites that need it. MCP accepts the flag in `extraArgs` (#39)
+- **Bright Data Browser API provider** - `-p brightdata` attaches to Bright Data's Browser API, a remote Chrome on Bright Data's residential network with its own fingerprints, unblocking, and CAPTCHA solving, for sites that block datacenter and proxy addresses even in Chrome. Set `BRIGHTDATA_BROWSER_WS` to the zone's endpoint, or `BRIGHTDATA_BROWSER_AUTH` to the zone's `USERNAME:PASSWORD`, and `BRIGHTDATA_BROWSER_COUNTRY` to pick the exit country. The credentials go in an `Authorization` header, never in the URL agent-browser reports. A session browses one domain: opening another fails with an error that says to run `close` first. The CLI waits longer for the Browser API's slow page loads instead of failing with `Resource temporarily unavailable`, and reads CDP errors whose code is a string, as Bright Data's refusals send, instead of reporting a malformed response (#38)
+
+### Bug Fixes
+
+- Fixed **coherent Chrome sending no client hints** - With `AGENT_BROWSER_COHERENT_CHROME=1`, Chrome launched with a `--user-agent` flag sends no `Sec-CH-UA` headers and leaves `navigator.userAgentData.brands` empty, which a real Chrome never does. Coherent sessions now report the brands, full versions, and platform details a real Chrome of the same build sends, on the first tab and on every tab they open, and the User-Agent fix now covers macOS and Windows as well as Linux. A User-Agent set with `--user-agent` still wins, without client hints. A popup's first request still goes out without client hints, before the daemon attaches to it (#36)
+
+### Contributors
+
+- @m4n3z40
+<!-- release:end -->
+
+## 0.41.0
+
 ### New Features
 
 - **Several tabs on Lightpanda** - `tab new`, `click --new-tab`, `tab <ref>`, `tab list`, and `tab close` now work on Lightpanda, from the CLI and from MCP, instead of failing with "Lightpanda opens one page per session". Each tab keeps its own page and JavaScript state, the tabs share cookies and storage, and background tabs keep running at full speed. Session setup such as `--allowed-domains` and `--headers` applies to new tabs, and `tab <targetId>` accepts Lightpanda target ids. Three things still need Chrome, and each now fails with an error that says what to do: a link with `target=_blank` or a page's `window.open` does not create a tab (use `click --new-tab`), `window new` cannot open an isolated window, and `tab keep frozen` cannot freeze a tab. Tabs need Lightpanda 1.0.4 or newer; an older build refuses a second tab with an error that says to run `agent-browser install` (#32)
@@ -16,7 +32,6 @@
 ### Contributors
 
 - @m4n3z40
-<!-- release:end -->
 
 ## 0.40.1
 
