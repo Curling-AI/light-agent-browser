@@ -132,6 +132,10 @@
       {
         "from": "not available with Safari or iOS WebDriver sessions",
         "to": "not available with Safari, iOS, or Ladybird WebDriver sessions"
+      },
+      {
+        "from": "--input-mode <mode>      # Pointer movement: instant (default), smooth, human\n",
+        "to": "--input-mode <mode>      # Pointer movement: instant (default), smooth, human\n--human-mode             # Human-like clicks, typing, and scrolling plus the coherent Chrome fingerprint (Chrome only)\n"
       }
     ],
     "/configuration": [

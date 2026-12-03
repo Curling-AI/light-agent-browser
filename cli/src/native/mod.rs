@@ -39,6 +39,8 @@ pub mod network;
 pub mod lightpanda_tabs;
 // Fork: fallback hit test for Lightpanda ref clicks.
 pub mod page_hit_test;
+// Fork: human-like input (--human-mode).
+pub mod human;
 #[allow(dead_code)]
 pub mod pointer;
 #[allow(dead_code)]

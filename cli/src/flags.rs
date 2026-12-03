@@ -700,6 +700,9 @@ pub struct Flags {
     pub idle_timeout: Option<String>, // Canonical milliseconds string for AGENT_BROWSER_IDLE_TIMEOUT_MS
     pub default_timeout: Option<u64>, // AGENT_BROWSER_DEFAULT_TIMEOUT in ms
     pub no_auto_dialog: bool,
+    /// Fork: `--human-mode` or `AGENT_BROWSER_HUMAN_MODE` (native/human.rs);
+    /// None when the invocation names neither, so it keeps the session's mode.
+    pub human_mode: Option<bool>,
     /// `--relaunch`: relaunch the session's browser even when no setting changed.
     pub relaunch: bool,
     pub model: Option<String>,
@@ -1043,6 +1046,9 @@ pub fn try_parse_flags(args: &[String]) -> Result<Flags, String> {
             .and_then(|s| s.parse::<u64>().ok()),
         no_auto_dialog: env_var_is_truthy("AGENT_BROWSER_NO_AUTO_DIALOG")
             || config.no_auto_dialog.unwrap_or(false),
+        human_mode: env::var(crate::native::human::ENV)
+            .ok()
+            .map(|value| crate::native::human::is_on(&value)),
         relaunch: false,
         model: env::var("AI_GATEWAY_MODEL").ok().or(config.model),
         plugins,
@@ -1557,6 +1563,13 @@ pub fn try_parse_flags(args: &[String]) -> Result<Flags, String> {
                     i += 1;
                 }
             }
+            "--human-mode" => {
+                let (val, consumed) = parse_bool_arg(args, i);
+                flags.human_mode = Some(val);
+                if consumed {
+                    i += 1;
+                }
+            }
             "--relaunch" => {
                 let (val, consumed) = parse_bool_arg(args, i);
                 flags.relaunch = val;
@@ -1626,6 +1639,7 @@ pub fn before_end_of_options(args: &[String]) -> &[String] {
 pub(crate) const GLOBAL_BOOL_FLAGS: &[&str] = &[
     "--json",
     "--headed",
+    "--human-mode",
     "--webgpu",
     "--no-webmcp",
     "--debug",
@@ -3221,5 +3235,34 @@ mod tests {
         let flags = parse_flags(&args("click @e1"));
         assert_eq!(flags.input_mode, "instant");
         assert!(!flags.cli_input_mode);
+    }
+
+    #[test]
+    fn test_human_mode_is_named_by_flag_or_env_and_removed_from_command_args() {
+        let guard = crate::test_utils::EnvGuard::new(&[crate::native::human::ENV]);
+        guard.remove(crate::native::human::ENV);
+        assert_eq!(parse_flags(&args("open example.com")).human_mode, None);
+        let input = args("--human-mode open example.com");
+        assert_eq!(parse_flags(&input).human_mode, Some(true));
+        assert_eq!(clean_args(&input), args("open example.com"));
+        assert_eq!(
+            parse_flags(&args("--human-mode false open example.com")).human_mode,
+            Some(false)
+        );
+
+        guard.set(crate::native::human::ENV, "1");
+        assert_eq!(
+            parse_flags(&args("open example.com")).human_mode,
+            Some(true)
+        );
+        assert_eq!(
+            parse_flags(&args("--human-mode false open example.com")).human_mode,
+            Some(false)
+        );
+        guard.set(crate::native::human::ENV, "0");
+        assert_eq!(
+            parse_flags(&args("open example.com")).human_mode,
+            Some(false)
+        );
     }
 }

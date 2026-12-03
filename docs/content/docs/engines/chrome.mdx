@@ -124,6 +124,41 @@ These features are available only with Chrome:
   </tbody>
 </table>
 
+## Human mode
+
+Anti-bot checks look at how input arrives as much as at what the browser reports. `--human-mode`, or `AGENT_BROWSER_HUMAN_MODE=1`, makes a session's input look like a person at a desktop Chrome:
+
+<table>
+  <thead>
+    <tr><th></th><th>Default</th><th>Human mode</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Fingerprint</td><td>Headless markers: the <code>HeadlessChrome</code> User-Agent, <code>navigator.webdriver</code>, and an 800x600 screen</td><td>The coherent Chrome of <code>AGENT_BROWSER_COHERENT_CHROME=1</code>, client hints included</td></tr>
+    <tr><td>Pointer</td><td><code>--input-mode instant</code></td><td><code>--input-mode human</code>: curved, eased paths</td></tr>
+    <tr><td>Click on a ref</td><td>The element's exact center, pressed and released at once</td><td>A random point in the middle of the element, a short pause before the press, and the button held for 55 to 140 ms</td></tr>
+    <tr><td><code>type</code> and <code>fill</code></td><td>Text inserted without key events; <code>fill</code> inserts it in one edit</td><td>A key down and up for each character a US keyboard types, Shift around shifted characters, and 40 to 120 ms between keys, longer after words and sentences</td></tr>
+    <tr><td><code>scroll</code></td><td>The scroll position set from page script</td><td>The pointer moves over the target, then the mouse wheel turns in 100 px notches</td></tr>
+  </tbody>
+</table>
+
+```bash
+agent-browser --human-mode open https://example.com
+agent-browser snapshot -i
+agent-browser click @e3
+agent-browser fill @e5 "Maria Silva"
+```
+
+Human mode needs Chrome. Without `--engine`, the session launches Chrome; `--engine lightpanda`, `firefox`, or `obscura` is refused. The daemon reads the mode once, when the session starts. A command that passes `--human-mode`, or sets `AGENT_BROWSER_HUMAN_MODE`, with the other value restarts the session's daemon and closes its page. Commands that name neither keep the session's mode, so `--human-mode` only has to come with the first command.
+
+A few details:
+
+- Characters a US keyboard does not type, such as `ç` or `ã`, go in as text. A `fill` value with a line break or a tab is inserted as text, since a typed line break presses Enter.
+- `type --delay <ms>` sets a fixed gap between keys. Long text is typed faster, so a `type` or `fill` takes about eight seconds at most.
+- A click on a CSS selector presses the center the page script measures. Clicks on `snapshot` refs aim off center.
+- `--input-mode instant` or `smooth` still sets the pointer movement, and the per-command `--human` flag works as before.
+
+Human mode does not change the IP address. A site that blocks datacenter addresses still blocks the session; route it through a residential proxy with `--proxy` (see [Proxy](/proxy)). It does not solve CAPTCHAs.
+
 ## Containers and CI
 
 In Docker, CI runners, or other sandboxed environments, Chrome's user namespace sandbox may need to be disabled:

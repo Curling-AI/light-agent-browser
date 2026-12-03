@@ -273,6 +273,7 @@ Run `agent-browser doctor` before anything else when a command fails unexpectedl
 - **"Target crashed"**: the page's renderer crashed. Run `agent-browser reload` or `agent-browser open <url>`, then snapshot again.
 - **A background tab shows stale state or its timers and animations stall**: Chrome throttles tabs in the background. Run `agent-browser tab keep live` on it before switching away.
 - **Element in the DOM but not in the snapshot**: it is off-screen or not rendered yet. Scroll or `wait --text "..."`, then snapshot.
+- **The site answers with an anti-bot page** ("verify you are human", Cloudflare, DataDome, "access denied"): open the URL again in a new session with `--human-mode`, which runs Chrome with human-like input and no headless markers. If that is blocked too, the IP address is the likely cause: a residential `--proxy` is the remaining option. A CAPTCHA needs the user.
 - **Click does nothing**: an overlay is covering the target. If `click` reports `covered by <...>`, dismiss that element first.
 - **Fill or type has no effect**: a custom input is intercepting key events. Run `focus @e1`, then `keyboard inserttext "text"` (or `keyboard type "text"` for raw keystrokes).
 - **Cross-origin iframe missing from the snapshot**: it blocks accessibility access. Select it with `frame "#iframe"`; element commands and `eval` then run inside it.

@@ -5196,6 +5196,9 @@ Options:
   --screenshot-renderer <m>  Lightpanda screenshot/PDF renderer: auto (default), chrome, native,
                              or http(s):// renderer URL (or AGENT_BROWSER_SCREENSHOT_RENDERER)
   --input-mode <mode>        Session pointer movement: instant (default), smooth, human
+  --human-mode               Human-like clicks, typing, and scrolling plus the coherent Chrome
+                             fingerprint; needs Chrome, set when the session starts
+                             (or AGENT_BROWSER_HUMAN_MODE)
   --headed                   Show browser window (not headless) (or AGENT_BROWSER_HEADED env)
   --webgpu                   Enable WebGPU; uses SwiftShader software Vulkan on Linux, no GPU required (or AGENT_BROWSER_WEBGPU env)
   --no-webmcp                Disable default experimental WebMCP support for locally launched Chrome
@@ -5372,6 +5375,7 @@ Environment:
                                 and AGENT_BROWSER_PROVIDER and require an owned Obscura process.
   OBSCURA_ALLOW_PRIVATE_NETWORK Allow Obscura to access local/private pages (set before launch)
   AGENT_BROWSER_OBSCURA_STEALTH  Run the Obscura engine in stealth mode (consistent fingerprint, tracker blocking)
+  AGENT_BROWSER_HUMAN_MODE       Human-like input and the coherent Chrome fingerprint (1 to enable, 0 to disable), as --human-mode
   AGENT_BROWSER_COHERENT_CHROME  Launch Chrome without the headless markers (automation flag, 800x600 screen, headless UA; keeps client hints). Does not move a session off Lightpanda
   HTTP_PROXY / HTTPS_PROXY       Standard proxy env vars (fallback if AGENT_BROWSER_PROXY not set)
   ALL_PROXY                      SOCKS proxy (fallback for proxy)
