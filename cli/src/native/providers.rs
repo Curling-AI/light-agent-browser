@@ -142,6 +142,17 @@ async fn connect_provider_with_plugins_options_and_trust(
                 metadata: None,
             })
         }
+        name if super::brightdata::is_provider(name) => {
+            // Fork: the Bright Data Browser API (brightdata.rs). Its session
+            // ends with the CDP connection, so there is nothing to close.
+            let endpoint = super::brightdata::endpoint()?;
+            Ok(ProviderConnection {
+                ws_url: endpoint.ws_url,
+                session: None,
+                direct_page: false,
+                metadata: None,
+            })
+        }
         _ => {
             connect_plugin_provider_with_plugins_and_options(
                 provider_name,

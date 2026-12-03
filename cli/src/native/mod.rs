@@ -41,6 +41,8 @@ pub mod lightpanda_tabs;
 pub mod page_hit_test;
 // Fork: human-like input (--human-mode).
 pub mod human;
+// Fork: the Bright Data Browser API as a provider.
+pub mod brightdata;
 #[allow(dead_code)]
 pub mod pointer;
 #[allow(dead_code)]

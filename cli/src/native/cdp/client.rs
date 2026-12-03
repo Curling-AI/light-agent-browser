@@ -504,6 +504,9 @@ pub struct CdpClient {
     /// input dispatch, and device-metrics updates while screenshot-mode
     /// recording is active. `None` when no screenshot-mode recording is running.
     screenshot_gate: ScreenshotGateSlot,
+    /// Fork: how long a command waits for its response, in milliseconds;
+    /// `CDP_COMMAND_TIMEOUT` unless a provider needs longer (brightdata.rs).
+    command_timeout_ms: AtomicU64,
 }
 
 struct ScreenshotGateState {
@@ -631,6 +634,19 @@ impl Drop for PendingGuard {
 }
 
 impl CdpClient {
+    /// Fork: how long each command waits for its response.
+    pub fn command_timeout(&self) -> Duration {
+        Duration::from_millis(self.command_timeout_ms.load(Ordering::Relaxed))
+    }
+
+    /// Fork: raises (or lowers) the wait for every later command. The Bright
+    /// Data Browser API answers `Page.navigate` only once the page has loaded,
+    /// which can take longer than the 30-second default.
+    pub fn set_command_timeout(&self, timeout: Duration) {
+        self.command_timeout_ms
+            .store(timeout.as_millis() as u64, Ordering::Relaxed);
+    }
+
     pub async fn connect(url: &str) -> Result<Self, String> {
         Self::connect_with_headers(url, None).await
     }
@@ -1004,6 +1020,7 @@ impl CdpClient {
             close_lock: Mutex::new(()),
             cancel_tx,
             next_id: AtomicU64::new(1),
+            command_timeout_ms: AtomicU64::new(CDP_COMMAND_TIMEOUT.as_millis() as u64),
             pending,
             raw_pending,
             event_tx,
@@ -1191,7 +1208,7 @@ impl CdpClient {
                 }
                 guard.done = true;
                 flight.id = id;
-                flight.deadline = tokio::time::Instant::now() + CDP_COMMAND_TIMEOUT;
+                flight.deadline = tokio::time::Instant::now() + self.command_timeout();
                 flight.rx = command_rx.take();
                 if let Err(error) = ws_tx.start_send_unpin(Message::Text(json)) {
                     self.pending.lock().await.remove(&id);
@@ -1235,7 +1252,7 @@ impl CdpClient {
             }
         } else {
             let rx = command_rx.take().expect("command response waiter");
-            match tokio::time::timeout(CDP_COMMAND_TIMEOUT, rx).await {
+            match tokio::time::timeout(self.command_timeout(), rx).await {
                 Ok(Ok(resp)) => {
                     guard.done = true;
                     resp

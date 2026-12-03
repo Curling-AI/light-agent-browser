@@ -2,6 +2,7 @@
   "title": "Providers",
   "pages": [
     "agentcore",
+    "brightdata",
     "browser-use",
     "browserbase",
     "browserless",

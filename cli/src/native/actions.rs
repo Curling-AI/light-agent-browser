@@ -6146,11 +6146,18 @@ async fn launch_browser_from_settings(
             }
             let ws_headers = if p == "agentcore" {
                 providers::take_agentcore_ws_headers()
+            } else if super::brightdata::is_provider(&p) {
+                // Fork: the Browser API zone credentials (brightdata.rs).
+                super::brightdata::endpoint()?.headers
             } else {
                 None
             };
             match attach_provider_cdp(&p, &conn, ws_headers, state, &plugins).await {
                 Ok(mgr) => {
+                    // Fork: the Browser API's slow navigations (brightdata.rs).
+                    if let Some(timeout) = super::brightdata::command_timeout(&p) {
+                        mgr.client.set_command_timeout(timeout);
+                    }
                     state.reset_input_state();
                     state.browser = Some(mgr);
                     state.launch_identity = Some(state.settings.launch_identity());

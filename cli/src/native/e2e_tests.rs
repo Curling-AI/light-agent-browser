@@ -2612,6 +2612,49 @@ async fn e2e_obscura_auto_launch_can_open_page() {
     verify_obscura_page(true).await;
 }
 
+/// Bright Data's Browser API (brightdata.rs) against the real service. It needs
+/// BRIGHTDATA_BROWSER_WS or BRIGHTDATA_BROWSER_AUTH and fails without them, so
+/// a run without credentials never reads as verified.
+#[tokio::test]
+#[ignore = "requires BRIGHTDATA_BROWSER_WS or BRIGHTDATA_BROWSER_AUTH; spends Bright Data traffic"]
+async fn e2e_brightdata_provider_browses_one_domain() {
+    assert!(
+        super::brightdata::endpoint().is_ok(),
+        "set BRIGHTDATA_BROWSER_WS or BRIGHTDATA_BROWSER_AUTH to run this test"
+    );
+    let mut state = DaemonState::new();
+    let resp = execute_command(
+        &json!({ "id": "1", "action": "launch", "settings": { "provider": "brightdata" } }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(
+        &json!({ "id": "2", "action": "navigate", "url": "https://example.com/" }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    assert_eq!(get_data(&resp)["title"], "Example Domain");
+
+    // A second domain is refused with a string CDP code (cdp/error_compat.rs).
+    let resp = execute_command(
+        &json!({ "id": "3", "action": "navigate", "url": "https://www.iana.org/" }),
+        &mut state,
+    )
+    .await;
+    assert_eq!(resp["success"], false, "{resp}");
+    let error = resp["error"].as_str().unwrap_or_default();
+    assert!(error.contains("navigate_domains_limit"), "{error}");
+    assert!(error.contains("one domain"), "{error}");
+    assert!(!error.contains("Malformed CDP response"), "{error}");
+
+    // The session keeps its page.
+    assert_evaluate(&mut state, "4", "location.hostname", json!("example.com")).await;
+    let resp = execute_command(&json!({ "id": "5", "action": "close" }), &mut state).await;
+    assert_success(&resp);
+}
+
 // ---------------------------------------------------------------------------
 // Runtime stream lifecycle
 // ---------------------------------------------------------------------------

@@ -754,6 +754,7 @@ AGENT_BROWSER_HUMAN_MODE="1"                 # Same as --human-mode
 AGENT_BROWSER_COHERENT_CHROME="1"            # Launch Chrome without the headless markers (automation flag, 800x600 screen, headless UA; keeps client hints). Does not move a session off Lightpanda
 AGENT_BROWSER_NO_VERSION_CHECK="1"           # Skip the outdated-Chrome CVE check and its request to Google
 AGENT_BROWSER_PROVIDER="browserbase"         # Browser provider or configured provider plugin
+BRIGHTDATA_BROWSER_WS="wss://U:P@brd.superproxy.io:9222"  # -p brightdata: Bright Data Browser API zone endpoint; one domain per session
 BROWSER_USE_API_KEY="your-api-key"           # Browser Use Cloud API key
 BROWSER_USE_PROFILE_ID="profile-uuid"        # Optional Browser Use profile UUID
 BROWSER_USE_PROXY_COUNTRY="de"               # Managed proxy country; none/direct disables proxy

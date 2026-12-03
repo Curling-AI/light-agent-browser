@@ -5184,7 +5184,7 @@ Options:
                              Lightpanda, lifts the limit to the folders the session opened)
   --hide-scrollbars <bool>   Hide native scrollbars in headless Chromium screenshots (default: true)
                              Use --hide-scrollbars false to keep scrollbars visible
-  -p, --provider <name>      Browser provider: ios, ladybird, browserbase, kernel, browseruse, browserless, agentcore, or plugin name
+  -p, --provider <name>      Browser provider: ios, ladybird, browserbase, kernel, browseruse, browserless, agentcore, brightdata, or plugin name
                              A plugin provider that returns directPage: true connects to a page socket;
                              console messages, network requests, HAR recording, tracing, and profiling apply to that page
   --device <name>            iOS device name (e.g., "iPhone 15 Pro")
@@ -5330,7 +5330,10 @@ Environment:
   AGENT_BROWSER_CA_CERT          Path to CA certificate to trust (HTTPS interception proxies)
   AGENT_BROWSER_CLEAR_CA_CERT    Clear CA trust retained by the running browser session
   AGENT_BROWSER_USE_SYSTEM_CA    Use the OS trust store for CLI requests
-  AGENT_BROWSER_PROVIDER         Browser provider (ios, ladybird, browserbase, kernel, browseruse, browserless, agentcore, or plugin name)
+  AGENT_BROWSER_PROVIDER         Browser provider (ios, ladybird, browserbase, kernel, browseruse, browserless, agentcore, brightdata, or plugin name)
+  BRIGHTDATA_BROWSER_WS          Bright Data Browser API endpoint from the zone's panel (wss://USER:PASS@brd.superproxy.io:9222)
+  BRIGHTDATA_BROWSER_AUTH        Bright Data Browser API zone USER:PASS, for the default endpoint
+  BRIGHTDATA_BROWSER_COUNTRY     Two-letter exit country for Bright Data sessions (e.g., br)
   BROWSER_USE_API_KEY            Browser Use Cloud API key
   BROWSER_USE_PROFILE_ID         Browser Use profile UUID
   BROWSER_USE_PROXY_COUNTRY      Managed proxy country; none/direct disables proxy

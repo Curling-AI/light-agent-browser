@@ -1,0 +1,54 @@
+---
+title: "Bright Data"
+navTitle: "Bright Data"
+---
+
+[Bright Data's Browser API](https://brightdata.com/products/scraping-browser) is a remote Chrome that Bright Data runs on its residential network, with its own browser fingerprints and unblocking. Use it for sites that block datacenter and proxy IP addresses even when the browser itself looks like a person's.
+
+## Setup
+
+Create a Browser API zone in the Bright Data control panel. The zone's overview shows its endpoint, with the zone's username and password inside the URL. Pass that endpoint to agent-browser:
+
+```bash
+export BRIGHTDATA_BROWSER_WS="wss://brd-customer-<id>-zone-<zone>:<password>@brd.superproxy.io:9222"
+agent-browser -p brightdata open https://example.com
+```
+
+Or select the provider for every command through the environment:
+
+```bash
+export AGENT_BROWSER_PROVIDER=brightdata
+export BRIGHTDATA_BROWSER_AUTH="brd-customer-<id>-zone-<zone>:<password>"
+export BRIGHTDATA_BROWSER_COUNTRY=br
+agent-browser open https://example.com
+```
+
+The `-p` flag takes precedence over `AGENT_BROWSER_PROVIDER`. The provider also accepts `bright-data`.
+
+## Configuration
+
+<table>
+  <thead>
+    <tr><th>Variable</th><th>Description</th><th>Default</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>BRIGHTDATA_BROWSER_WS</code></td><td>The zone's endpoint as the control panel shows it, or an endpoint without credentials. Wins over <code>BRIGHTDATA_BROWSER_AUTH</code>.</td><td>(none)</td></tr>
+    <tr><td><code>BRIGHTDATA_BROWSER_AUTH</code></td><td>The zone's <code>USERNAME:PASSWORD</code>, for the default endpoint <code>wss://brd.superproxy.io:9222</code>.</td><td>(none)</td></tr>
+    <tr><td><code>BRIGHTDATA_BROWSER_COUNTRY</code></td><td>Two-letter country the session exits from, added to the username as <code>-country-&lt;code&gt;</code> unless the username already names one.</td><td>(any)</td></tr>
+  </tbody>
+</table>
+
+agent-browser sends the zone's credentials in an `Authorization` header when it connects, never in the URL it reports. An endpoint without credentials is used as it is, so a gateway in your own infrastructure can add them and keep them away from the machines that run agent-browser. `BRIGHTDATA_BROWSER_COUNTRY` needs the credentials, so it cannot be combined with such an endpoint.
+
+## How it differs from a local browser
+
+Bright Data's Browser API sets these limits:
+
+- **One domain per session.** Pages on the domain the session first opened load as usual; opening another domain fails with `navigate_domains_limit`, and agent-browser explains it in the error. The session keeps its page, so run `close` and open the other site, or use another `--session` for it.
+- **Session lifetime.** A session ends after 5 minutes without commands or network activity, and after 60 minutes at most.
+- **Accounts without KYC.** Until Bright Data verifies the account, the Browser API opens only pages the site's `robots.txt` allows (`brob`), and some sites need a verified account and a request to Bright Data (`brul`).
+- **CAPTCHA solving.** A Browser API zone solves CAPTCHAs by default. Turn the solver off in the zone's settings if you do not want it.
+- **Automated logins.** Bright Data blocks automated logins by default.
+- **Speed.** Connecting and loading the first page takes longer than a local browser; it took 9 to 47 seconds in tests. The Browser API answers a navigation only once the page has loaded, so in a Bright Data session each browser command waits up to 85 seconds and the CLI waits up to 90 seconds for each command, instead of their usual 30.
+
+Launch settings that describe a browser agent-browser starts itself, such as `--args`, `--proxy`, `--profile`, and `--headed`, do not apply to a provider session. Bright Data bills the Browser API by traffic.
