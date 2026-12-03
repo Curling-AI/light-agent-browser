@@ -25,6 +25,9 @@ pub struct ChromeProcess {
     /// hosts. Dropped (and killed) after the Chrome tree is torn down.
     #[cfg(target_os = "linux")]
     xvfb: Option<XvfbServer>,
+    /// Fork: per-target `Emulation.setUserAgentOverride` parameters that keep
+    /// the client hints of a coherent Chrome (`coherent.rs`).
+    pub user_agent_override: Option<serde_json::Value>,
 }
 
 struct PreparedNssHomeInner {
@@ -877,7 +880,7 @@ pub fn launch_chrome(options: &LaunchOptions) -> Result<ChromeProcess, String> {
     }
 
     let mut effective_options = resolved_options.unwrap_or_else(|| options.clone());
-    coherent::add_user_agent(&mut effective_options, &chrome_path);
+    let user_agent_override = coherent::add_user_agent(&mut effective_options, &chrome_path);
 
     let max_attempts = 3;
     let mut last_err = String::new();
@@ -891,6 +894,7 @@ pub fn launch_chrome(options: &LaunchOptions) -> Result<ChromeProcess, String> {
                 if let Some(ref dir) = profile_temp_dir {
                     process.temp_user_data_dir = Some(dir.clone());
                 }
+                process.user_agent_override = user_agent_override;
                 return Ok(process);
             }
             Err(e) => {
@@ -1073,6 +1077,7 @@ fn try_launch_chrome_with_seed(
         pgid,
         #[cfg(target_os = "linux")]
         xvfb,
+        user_agent_override: None,
     })
 }
 
@@ -3119,6 +3124,7 @@ exec sleep 60
                 pgid: None,
                 #[cfg(target_os = "linux")]
                 xvfb: None,
+                user_agent_override: None,
             };
             // _process dropped here
         }

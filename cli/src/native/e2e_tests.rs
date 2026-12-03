@@ -1477,6 +1477,7 @@ async fn e2e_lightpanda_auto_launch_can_open_page() {
 
 /// Anti-bot checks read the first request of a page, and a popup's goes out
 /// before the daemon can attach to it, so a per-target override would miss it.
+/// The daemon's own tabs also keep the client hints the UA flag drops.
 #[tokio::test]
 #[ignore]
 async fn e2e_coherent_chrome_never_requests_as_headless() {
@@ -1501,6 +1502,14 @@ async fn e2e_coherent_chrome_never_requests_as_headless() {
     assert_success(&resp);
     assert_evaluate(&mut state, "3", "navigator.webdriver", json!(false)).await;
     assert_evaluate(&mut state, "4", "screen.width", json!(1920)).await;
+    // The UA flag drops the client hints; the per-target override restores them.
+    assert_evaluate(
+        &mut state,
+        "4b",
+        "navigator.userAgentData.brands.some(b => b.brand === 'Chromium')",
+        json!(true),
+    )
+    .await;
     let resp = execute_command(
         &json!({ "id": "5", "action": "tab_new", "url": format!("{url}tab") }),
         &mut state,
@@ -1530,11 +1539,21 @@ async fn e2e_coherent_chrome_never_requests_as_headless() {
             "{path} never loaded: {requests:?}"
         );
     }
-    // Elsewhere the UA stays stock on purpose: coherent::add_user_agent.
-    if cfg!(target_os = "linux") {
+    assert!(
+        !requests.iter().any(|r| r.contains("HeadlessChrome")),
+        "a request declared headless: {requests:?}"
+    );
+    // A popup's first request comes before the daemon attaches to it, so only
+    // the daemon's own tabs are checked for client hints.
+    for path in ["GET / ", "GET /tab "] {
+        let request = requests.iter().find(|r| r.starts_with(path)).unwrap();
+        let hints = request
+            .lines()
+            .map(str::to_ascii_lowercase)
+            .find(|line| line.starts_with("sec-ch-ua:"));
         assert!(
-            !requests.iter().any(|r| r.contains("HeadlessChrome")),
-            "a request declared headless: {requests:?}"
+            hints.is_some_and(|line| line.contains("\"chromium\";v=")),
+            "{path} sent no client hints: {request}"
         );
     }
 }

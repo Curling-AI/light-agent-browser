@@ -197,7 +197,7 @@ docker run --rm -p 9300:9300 -e AGENT_BROWSER_RENDERER_TOKEN=change-me agent-bro
 
 ## Coherent Chrome
 
-`AGENT_BROWSER_COHERENT_CHROME=1` launches Chrome without the headless markers: `navigator.webdriver`, the 800x600 screen and, on headless Linux only, the `HeadlessChrome` User-Agent. The daemon reads it from its environment, so it never relaunches a running browser. An explicit `--user-agent` or `--screen-info` still wins, and the screen follows an explicit window size.
+`AGENT_BROWSER_COHERENT_CHROME=1` launches Chrome without the headless markers: `navigator.webdriver`, the 800x600 screen, and the `HeadlessChrome` User-Agent of headless Chrome. The User-Agent names the platform Chrome runs on. Overriding it makes Chrome drop its client hints (`Sec-CH-UA` headers and `navigator.userAgentData`), so the daemon puts back the hints Chrome itself would send on every tab it opens; only the first request of a popup the page opens goes out without them. The daemon reads the variable from its environment, so it never relaunches a running browser. An explicit `--user-agent` or `--screen-info` still wins (a User-Agent you set gets no client hints), and the screen follows an explicit window size.
 
 It only changes how Chrome launches and does not select Chrome: a session on Lightpanda stays there until it moves to Chrome.
 

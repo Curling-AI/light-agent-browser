@@ -5549,6 +5549,11 @@ async fn browser_use_setup_timeout(state: &mut DaemonState) -> String {
 /// True when [`apply_session_setup`] has anything to replay onto a new tab.
 async fn session_setup_pending(state: &DaemonState) -> bool {
     !state.session_setup.is_empty()
+        // Fork: a coherent Chrome's client hints must reach the first request.
+        || state
+            .browser
+            .as_ref()
+            .is_some_and(|mgr| mgr.coherent_user_agent_override().is_some())
         || !state.routes.read().await.is_empty()
         || !state.origin_headers.read().await.is_empty()
         || state.file_urls.is_active()
@@ -5584,11 +5589,20 @@ async fn apply_session_setup_reporting(
         .clone();
     let setup = state.session_setup.clone();
 
-    if let Some(ref ua) = setup.user_agent {
+    // Fork: without a user UA, a coherent Chrome's override keeps its client hints.
+    let coherent_override = state
+        .browser
+        .as_ref()
+        .and_then(|mgr| mgr.coherent_user_agent_override().cloned());
+    let user_agent_params = match (&setup.user_agent, coherent_override) {
+        (Some(ua), _) => Some(json!({ "userAgent": ua })),
+        (None, coherent) => coherent,
+    };
+    if let Some(params) = user_agent_params {
         let result = client
             .send_command(
                 "Emulation.setUserAgentOverride",
-                Some(json!({ "userAgent": ua })),
+                Some(params),
                 Some(session_id),
             )
             .await;
