@@ -1,8 +1,24 @@
 # light-agent-browser
 
-## 0.43.0
+## 0.44.0
 
 <!-- release:start -->
+### New Features
+
+- **Sealed fill** - `fill <selector> --sealed --origin <origin>` fills a secret, such as a password, a card, or an identity number, that the caller passes on stdin and must not show to whoever reads the page, such as an AI agent. The fill is refused unless the field's frame has exactly that origin and the field takes text and is visible: not hidden, not zero-size, not disabled or readonly, and not covered by another element. The filled field is then sealed. The snapshot shows `[sealed]` instead of its value, and `get value`, `get text`, `get html`, and `get attr` on it are refused with code `sealed`. `eval`, `wait --fn`, `addscript`, and `addinitscript` are refused with code `sealed_page` until the main frame navigates. Screenshots draw the field masked. Every response, console message, request log, HAR, and recorded flow has the value replaced by `[sealed]`, also URL-, form-, and JSON-encoded. The value stays in the daemon's memory until its tab closes. Refusals carry stable codes: `origin_mismatch` (with `data.origin`), `not_visible` (with `data.reason`), `not_fillable`, `stale_ref`, `no_value`, and `unsupported` on Firefox and WebDriver backends. It works on Chrome and Lightpanda. MCP has no sealed fill, because the value must come from a trusted caller and not from a model's tool arguments (#44)
+- **Field origin** - `get origin <selector>` returns the origin of the field's frame, whether the field is visible, the reason when it is not, and the field's tag, type, and autocomplete, so a caller can check both before it fetches a secret. MCP has it as `agent_browser_get_origin` (#44)
+
+### Improvements
+
+- **Password values stay masked** - `get value` on a password field returns `********`, and the screenshot renderer masks password fields with a fixed `********` instead of one star per character, so a reader no longer learns a password or its length (#44)
+
+### Contributors
+
+- @m4n3z40
+<!-- release:end -->
+
+## 0.43.0
+
 ### New Features
 
 - **Captcha solve on the Bright Data provider** - `captcha solve [--timeout <ms>]` asks the Browser API's solver to solve the captcha on the active page, with Bright Data's `Captcha.solve` CDP command, and prints its answer: `solve_finished`, `solve_failed`, `not_detected`, or `invalid`, with the captcha's type when the solver gives it. The Browser API solves the captchas it meets while a page loads; this is for one a page shows after it loaded, such as a challenge a script brings up a moment later. Once the solver solves a captcha, Bright Data submits its form, so the page usually moves on. The command waits up to 60 seconds by default and looks for a captcha for up to 30 of them. Any other browser has no solver, and the command fails with an error that says it needs a `-p brightdata` session. MCP has it as `agent_browser_captcha_solve` (#41)
@@ -15,7 +31,6 @@
 ### Contributors
 
 - @m4n3z40
-<!-- release:end -->
 
 ## 0.42.0
 
