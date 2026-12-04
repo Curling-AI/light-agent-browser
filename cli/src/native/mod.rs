@@ -47,6 +47,8 @@ pub mod brightdata;
 pub mod pointer;
 #[allow(dead_code)]
 pub mod policy;
+pub mod poppy;
+pub(crate) mod poppy_proxy;
 #[allow(dead_code)]
 pub mod providers;
 #[allow(dead_code)]
@@ -57,6 +59,7 @@ pub mod recording;
 pub mod render;
 #[allow(dead_code)]
 pub mod screenshot;
+pub(crate) mod scroll_settle;
 #[allow(dead_code)]
 pub mod snapshot;
 #[allow(dead_code)]

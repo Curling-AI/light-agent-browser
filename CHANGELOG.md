@@ -7,6 +7,11 @@
 
 - **Captcha solve on the Bright Data provider** - `captcha solve [--timeout <ms>]` asks the Browser API's solver to solve the captcha on the active page, with Bright Data's `Captcha.solve` CDP command, and prints its answer: `solve_finished`, `solve_failed`, `not_detected`, or `invalid`, with the captcha's type when the solver gives it. The Browser API solves the captchas it meets while a page loads; this is for one a page shows after it loaded, such as a challenge a script brings up a moment later. Once the solver solves a captcha, Bright Data submits its form, so the page usually moves on. The command waits up to 60 seconds by default and looks for a captcha for up to 30 of them. Any other browser has no solver, and the command fails with an error that says it needs a `-p brightdata` session. MCP has it as `agent_browser_captcha_solve` (#41)
 
+### Improvements
+
+- **Upstream sync** - Merged upstream agent-browser's `main` after v0.45.0 with a merge commit (#43). Highlights: Chrome and Firefox launch with smooth scrolling off, and `--smooth-scrolling` turns it back on (#2830); `scroll` and `scrollintoview` move in one jump, follow the frame selected with `frame`, and `scroll` reports the movement it measured (#2831); input commands on Chrome and Firefox return after the scrolling they started settles (#2832, #2833); snapshot refs survive back and forward navigation from the back-forward cache (#2772) and work on the WebDriver backends (#2754); a new tab becomes the active tab only when the active tab opens it during a click, a key press, `eval`, or another command that sends input or script (#2603); the credential origin guard also covers the default login navigation (#2835); `Meta+a` selects all on macOS and `press` recovers when a dialog opens (#2838); and an experimental `poppy join` command (#2650)
+- **Human mode keeps smooth scrolling** - A person's Chrome animates its scrolls, so a `--human-mode` session keeps smooth scrolling on instead of taking the new default (#43)
+
 ### Contributors
 
 - @m4n3z40

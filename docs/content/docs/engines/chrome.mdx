@@ -156,8 +156,19 @@ A few details:
 - `type --delay <ms>` sets a fixed gap between keys. Long text is typed faster, so a `type` or `fill` takes about eight seconds at most.
 - A click on a CSS selector presses the center the page script measures. Clicks on `snapshot` refs aim off center.
 - `--input-mode instant` or `smooth` still sets the pointer movement, and the per-command `--human` flag works as before.
+- Human mode keeps smooth scrolling on, as a person's Chrome has it, so the `--disable-smooth-scrolling` launch default below does not apply.
 
 Human mode does not change the IP address. A site that blocks datacenter addresses still blocks the session; route it through a residential proxy with `--proxy` (see [Proxy](/proxy)). It does not solve CAPTCHAs.
+
+## Smooth scrolling
+
+agent-browser launches Chrome with `--disable-smooth-scrolling`. Animated scrolls that a page triggers, including CSS `scroll-behavior: smooth`, finish immediately. Add `--smooth-scrolling` on the command that launches the browser to keep Chrome's native smooth scrolling, which recordings of scroll-driven pages need:
+
+```bash
+agent-browser --smooth-scrolling open https://example.com
+```
+
+The setting is a launch option, so a change to it relaunches the session's browser.
 
 ## Containers and CI
 
