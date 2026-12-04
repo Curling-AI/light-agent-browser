@@ -1686,6 +1686,11 @@ fn print_primary_response(resp: &Response, action: Option<&str>, opts: &OutputOp
             }
             return;
         }
+        // Fork: Bright Data's captcha solver (native/brightdata.rs).
+        if let Some(line) = crate::native::brightdata::captcha_solve_summary(action, data) {
+            println!("{}", line);
+            return;
+        }
         // Cleared (cookies, console, or request log)
         if let Some(cleared) = data.get("cleared").and_then(|v| v.as_bool()) {
             if cleared {
@@ -4024,6 +4029,38 @@ Examples:
         }
 
         // === State ===
+        "captcha" => {
+            r##"
+agent-browser captcha - Bright Data Browser API captcha solver
+
+Usage: agent-browser -p brightdata captcha solve [--timeout <ms>]
+
+Asks the solver of Bright Data's Browser API to solve the captcha on the active
+page now (Captcha.solve) and prints its answer. The Browser API solves the
+captchas it meets while a page loads by itself; this is for a captcha a page
+shows after it loaded, such as a script sending it to a captcha page. Once a
+captcha is solved, Bright Data submits its form, so the page usually moves on.
+Any other browser has no captcha solver and the command fails.
+
+Options:
+  --timeout <ms>       How long to wait for the solver (default: 60000). It
+                       looks for a captcha for up to 30000 ms of that.
+
+Statuses:
+  solve_finished       Solved
+  solve_failed         Found a captcha and could not solve it
+  not_detected         Found no captcha on the page
+  invalid              The Browser API rejected the request
+
+Global Options:
+  --json               Output as JSON
+  --session <name>     Session name: Unicode letters/numbers, hyphens, and underscores only
+
+Examples:
+  agent-browser -p brightdata captcha solve
+  agent-browser -p brightdata captcha solve --timeout 90000
+"##
+        }
         "state" => {
             r##"
 agent-browser state - Manage browser state
@@ -5015,6 +5052,11 @@ Debug:
   highlight <sel>            Highlight element
   inspect                    Open Chrome DevTools for the active page
   clipboard <op> [text]      Read/write clipboard (read, write, copy, paste)
+
+Bright Data Browser API (-p brightdata):
+  captcha solve [--timeout <ms>]
+                             Ask the Browser API's solver to solve the captcha on
+                             the page now (default timeout 60000 ms)
 
 Streaming:
   stream enable [--port <n>] Start runtime WebSocket streaming for this session

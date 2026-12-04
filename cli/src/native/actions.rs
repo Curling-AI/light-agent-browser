@@ -4443,6 +4443,8 @@ async fn execute_command_inner(cmd: &Value, state: &mut DaemonState) -> Value {
         "console" => handle_console(cmd, state).await,
         "errors" => handle_errors(cmd, state).await,
         "session_info" => handle_session_info(state).await,
+        // Fork: Bright Data's captcha solver (native/brightdata.rs).
+        "captcha_solve" => super::brightdata::handle_captcha_solve(cmd, state).await,
         "state_save" => handle_state_save(cmd, state).await,
         "state_load" => handle_state_load(cmd, state).await,
         "state_list" | "state_show" | "state_clear" | "state_clean" | "state_rename" => {

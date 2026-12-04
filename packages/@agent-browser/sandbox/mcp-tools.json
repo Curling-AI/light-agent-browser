@@ -265,6 +265,32 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
+      "description": "Bright Data Browser API sessions only (-p brightdata): ask its solver to solve the captcha on the page now (Captcha.solve) and return its status: solve_finished, solve_failed, not_detected or invalid. The Browser API also solves captchas by itself while a page loads; this is for one a page shows after it loaded. Any other browser fails.",
+      "inputSchema": {
+        "properties": {
+          "session": {
+            "description": "Isolated browser session name: Unicode letters, numbers, hyphens, and underscores.",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "Milliseconds to wait for the solver (default 60000); it looks for a captcha for up to 30000 of them.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "agent_browser_captcha_solve",
+      "profiles": [
+        "state"
+      ],
+      "title": "Captcha solve"
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
       "description": "Run a single-shot natural-language browser instruction.",
       "inputSchema": {
         "properties": {

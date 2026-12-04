@@ -183,6 +183,8 @@ pub fn is_top_level_command(value: &str) -> bool {
             | "plugins"
             | "chat"
             | "webmcp"
+            // Fork: Bright Data's captcha solver (native/brightdata.rs).
+            | "captcha"
             | "flow"
     )
 }
@@ -850,6 +852,8 @@ fn parse_command_inner(
         "reload" => parse_bare_command(&rest, &id, "reload", &[], "reload", batch_item),
         "read" => parse_read(&rest, &id, flags),
         "webmcp" => parse_webmcp(&rest, &id),
+        // Fork: Bright Data's captcha solver (native/brightdata.rs).
+        "captcha" => crate::native::brightdata::parse_captcha(&rest, &id),
         "flow" => parse_flow(&rest, &id, batch_item),
 
         // === Core Actions ===

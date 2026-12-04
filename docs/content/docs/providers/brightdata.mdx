@@ -47,8 +47,33 @@ Bright Data's Browser API sets these limits:
 - **One domain per session.** Pages on the domain the session first opened load as usual; opening another domain fails with `navigate_domains_limit`, and agent-browser explains it in the error. The session keeps its page, so run `close` and open the other site, or use another `--session` for it.
 - **Session lifetime.** A session ends after 5 minutes without commands or network activity, and after 60 minutes at most.
 - **Accounts without KYC.** Until Bright Data verifies the account, the Browser API opens only pages the site's `robots.txt` allows (`brob`), and some sites need a verified account and a request to Bright Data (`brul`).
-- **CAPTCHA solving.** A Browser API zone solves CAPTCHAs by default. Turn the solver off in the zone's settings if you do not want it.
+- **CAPTCHA solving.** A Browser API zone solves CAPTCHAs by default while a page loads. Turn the solver off in the zone's settings if you do not want it. A captcha a page shows after it loaded needs `captcha solve` (see [Solving a captcha after the page loads](#solving-a-captcha-after-the-page-loads)).
 - **Automated logins.** Bright Data blocks automated logins by default.
 - **Speed.** Connecting and loading the first page takes longer than a local browser; it took 9 to 47 seconds in tests. The Browser API answers a navigation only once the page has loaded, so in a Bright Data session each browser command waits up to 85 seconds and the CLI waits up to 90 seconds for each command, instead of their usual 30.
 
 Launch settings that describe a browser agent-browser starts itself, such as `--args`, `--proxy`, `--profile`, and `--headed`, do not apply to a provider session. Bright Data bills the Browser API by traffic.
+
+## Solving a captcha after the page loads
+
+The Browser API solves the captchas it meets while a page loads. Some sites load the page first and send it to a captcha a moment later, by script. For that captcha, ask the solver yourself:
+
+```bash
+agent-browser -p brightdata captcha solve
+agent-browser -p brightdata captcha solve --timeout 90000
+```
+
+The command sends Bright Data's `Captcha.solve` CDP command for the active page and prints the solver's answer. It waits up to `--timeout` milliseconds (default 60000), and the solver looks for a captcha during the first 30000 of them. Once the solver solves a captcha, Bright Data submits the captcha's form, so the page usually moves on: take a fresh `snapshot -i`.
+
+<table>
+  <thead>
+    <tr><th>Status</th><th>Meaning</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>solve_finished</code></td><td>The solver solved the captcha.</td></tr>
+    <tr><td><code>solve_failed</code></td><td>The solver found a captcha and could not solve it.</td></tr>
+    <tr><td><code>not_detected</code></td><td>The solver found no captcha on the page.</td></tr>
+    <tr><td><code>invalid</code></td><td>The Browser API rejected the request.</td></tr>
+  </tbody>
+</table>
+
+With `--json`, the answer is `{"status", "type", "error"}`. Only a Browser API session has the solver: in any other browser the command fails and says so. The MCP tool is `agent_browser_captcha_solve`, with an optional `timeout`.
