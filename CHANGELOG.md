@@ -1,8 +1,19 @@
 # light-agent-browser
 
-## 0.42.0
+## 0.43.0
 
 <!-- release:start -->
+### New Features
+
+- **Captcha solve on the Bright Data provider** - `captcha solve [--timeout <ms>]` asks the Browser API's solver to solve the captcha on the active page, with Bright Data's `Captcha.solve` CDP command, and prints its answer: `solve_finished`, `solve_failed`, `not_detected`, or `invalid`, with the captcha's type when the solver gives it. The Browser API solves the captchas it meets while a page loads; this is for one a page shows after it loaded, such as a challenge a script brings up a moment later. Once the solver solves a captcha, Bright Data submits its form, so the page usually moves on. The command waits up to 60 seconds by default and looks for a captcha for up to 30 of them. Any other browser has no solver, and the command fails with an error that says it needs a `-p brightdata` session. MCP has it as `agent_browser_captcha_solve` (#41)
+
+### Contributors
+
+- @m4n3z40
+<!-- release:end -->
+
+## 0.42.0
+
 ### New Features
 
 - **Human mode** - `--human-mode`, or `AGENT_BROWSER_HUMAN_MODE=1`, makes a session's input look like a person at a desktop Chrome, for sites whose anti-bot checks watch how input arrives. A click on a ref lands on a random point in the middle 40% of the element after a pause, with the button held 55 to 140 ms. `type` and `fill` press a key for each character a US keyboard types, 40 to 120 ms apart, and `scroll` moves the pointer over the target and turns the wheel. The session runs on Chrome with the coherent fingerprint: an unset engine resolves to Chrome, and `--engine lightpanda`, `firefox`, or `obscura` is refused. Human input is slow: on Chrome 158, a click, a fill, a type, and a scroll took 4.6 s instead of 46 ms, so turn it on only for sites that need it. MCP accepts the flag in `extraArgs` (#39)
@@ -15,7 +26,6 @@
 ### Contributors
 
 - @m4n3z40
-<!-- release:end -->
 
 ## 0.41.0
 

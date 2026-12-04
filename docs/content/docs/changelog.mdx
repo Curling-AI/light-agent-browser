@@ -3,6 +3,16 @@ title: "Changelog"
 navTitle: "Changelog"
 ---
 
+## v0.43.0
+
+<p className="text-[#888] text-sm">December 4, 2026</p>
+
+### New Features
+
+- **Captcha solve on the Bright Data provider** - `captcha solve [--timeout <ms>]` asks the Browser API's solver to solve the captcha on the active page, with Bright Data's `Captcha.solve` CDP command, and prints its answer: `solve_finished`, `solve_failed`, `not_detected`, or `invalid`, with the captcha's type when the solver gives it. The Browser API solves the captchas it meets while a page loads; this is for one a page shows after it loaded, such as a challenge a script brings up a moment later. Once the solver solves a captcha, Bright Data submits its form, so the page usually moves on. The command waits up to 60 seconds by default and looks for a captcha for up to 30 of them. Any other browser has no solver, and the command fails with an error that says it needs a `-p brightdata` session. MCP has it as `agent_browser_captcha_solve` (#41)
+
+---
+
 ## v0.42.0
 
 <p className="text-[#888] text-sm">December 3, 2026</p>
