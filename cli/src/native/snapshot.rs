@@ -2305,7 +2305,10 @@ fn render_tree(
             ));
         }
 
-        if let Some(ref val) = node.value_text {
+        // Fork: a sealed field shows no value (sealed.rs).
+        if super::sealed::is_sealed_node(node.backend_node_id) {
+            line.push_str(" [sealed]");
+        } else if let Some(ref val) = node.value_text {
             if !val.is_empty() && val != &node.name {
                 line.push_str(&format!(": {}", val));
             }

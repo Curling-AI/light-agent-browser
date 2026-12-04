@@ -896,6 +896,10 @@ fn parse_command_inner(
                 context: "fill".to_string(),
                 usage: "fill <selector> <text>",
             })?;
+            // Fork: a sealed fill, its value on stdin (native/sealed.rs).
+            if let Some(sealed) = crate::native::sealed::parse_fill(sel, &rest[1..], &id)? {
+                return Ok(sealed);
+            }
             let text = if rest.get(1) == Some(&"--") {
                 &rest[2..]
             } else {
@@ -4105,6 +4109,7 @@ fn parse_diff(rest: &[&str], id: &str) -> Result<Value, ParseError> {
 fn parse_get(rest: &[&str], id: &str) -> Result<Value, ParseError> {
     const VALID: &[&str] = &[
         "text", "html", "value", "attr", "url", "title", "count", "box", "styles", "cdp-url",
+        "origin",
     ];
 
     match rest.first().copied() {
@@ -4128,6 +4133,16 @@ fn parse_get(rest: &[&str], id: &str) -> Result<Value, ParseError> {
                 usage: "get value <selector>",
             })?;
             Ok(json!({ "id": id, "action": "inputvalue", "selector": sel }))
+        }
+        // Fork: a field's frame origin and visibility (native/sealed.rs).
+        Some("origin") => {
+            let sel = rest.get(1).ok_or_else(|| ParseError::MissingArguments {
+                context: "get origin".to_string(),
+                usage: "get origin <selector>",
+            })?;
+            Ok(
+                json!({ "id": id, "action": crate::native::sealed::FIELD_ORIGIN_ACTION, "selector": sel }),
+            )
         }
         Some("attr") => {
             let sel = rest.get(1).ok_or_else(|| ParseError::MissingArguments {

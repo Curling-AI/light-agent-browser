@@ -19,6 +19,7 @@ agent-browser click <sel> --modifiers control,shift  # Hold keys during the clic
 agent-browser dblclick <sel>          # Double-click
 agent-browser dblclick <sel> --modifiers shift  # Double-click with Shift held
 agent-browser fill <sel> <text>       # Clear and fill
+agent-browser fill <sel> --sealed --origin <origin>  # Fill a secret from stdin and seal the field
 agent-browser type <sel> <text>       # Type without clearing
 agent-browser press <key>             # Press key (Enter, Tab, Control+a) (alias: key); dialogOpened: true if a dialog interrupts it
 agent-browser keyboard type <text>    # Type at current focus (no selector needed)
@@ -107,7 +108,8 @@ In Chrome and Firefox, input commands that can start a scroll of their own, incl
 ```bash
 agent-browser get text <sel>          # Get text content
 agent-browser get html <sel>          # Get innerHTML
-agent-browser get value <sel>         # Get input value
+agent-browser get value <sel>         # Get input value (a password field reads as ********)
+agent-browser get origin <sel>        # Origin of the field's frame, and whether it is visible
 agent-browser get attr <sel> <attr>   # Get attribute
 agent-browser get title               # Get page title
 agent-browser get url                 # Get current URL
@@ -489,6 +491,45 @@ agent-browser inspect                 # Open Chrome DevTools for the active page
 ```
 
 Recording requires `ffmpeg` on `PATH`. See [Debugging](/debugging) for console, error, dialog, trace, highlight, and DevTools workflows. See [Video Recording](/recording) for recording requirements and `record` workflows, and [Profiler](/profiler) for performance profiles.
+
+## Sealed fill
+
+A sealed fill is for a caller that fills a secret it must not show to whoever reads the page, such as an AI agent: a password, a card, or an identity number held outside the conversation. It works on Chrome and Lightpanda.
+
+```bash
+agent-browser get origin @e3
+printf %s "$SECRET" | agent-browser fill @e3 --sealed --origin https://accounts.example.com
+```
+
+The value is read from stdin, never from the arguments, and one trailing line break is dropped. `get origin` returns the origin of the field's frame (`null` for an opaque one), whether the field is `visible`, a `reason` when it is not (`not-fillable`, `hidden`, `zero-size`, `disabled`, `readonly`, `covered`), and the field's `tag`, `type`, and `autocomplete`. The fill checks again before it fills and refuses with a stable `code`:
+
+<table>
+  <thead>
+    <tr><th>Code</th><th>When</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>origin_mismatch</code></td><td>The field's frame does not have exactly the origin in <code>--origin</code>. <code>data.origin</code> names it.</td></tr>
+    <tr><td><code>not_fillable</code></td><td>The element does not take text.</td></tr>
+    <tr><td><code>not_visible</code></td><td>The field is hidden, has no size, is disabled or readonly, or another element covers its center. <code>data.reason</code> names which.</td></tr>
+    <tr><td><code>stale_ref</code></td><td>The ref or selector no longer resolves.</td></tr>
+    <tr><td><code>no_value</code></td><td>Stdin was empty.</td></tr>
+    <tr><td><code>unsupported</code></td><td>The session runs Firefox or a WebDriver backend.</td></tr>
+  </tbody>
+</table>
+
+On Lightpanda, which lays pages out without painting them, a field counts as covered only when an element other than a label sits at its center.
+
+After the fill, the field is sealed:
+
+- The snapshot shows `[sealed]` instead of its value.
+- `get value`, `get text`, `get html`, and `get attr` on it are refused with code `sealed`.
+- `eval`, `wait --fn`, `addscript`, and `addinitscript` are refused with code `sealed_page` until the main frame navigates. A sealed field in any frame counts.
+- Screenshots and the screenshot renderer draw it masked.
+- Every response, console message, request log, and HAR has the value replaced by `[sealed]`, also URL-encoded, form-encoded, and JSON-escaped. A page that echoes the value after the form posts shows `[sealed]` too. Values shorter than four characters are not searched for.
+
+The daemon keeps the value only in memory, until its tab closes. The MCP server has no sealed fill, because the value must come from a trusted caller, never from a model's tool arguments. A script or CDP client that talks to the browser without going through the daemon is not stopped by the seal.
+
+`get value` on any password field, sealed or not, returns `********`.
 
 ## Auth vault
 

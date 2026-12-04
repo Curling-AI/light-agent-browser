@@ -43,6 +43,7 @@ pub mod page_hit_test;
 pub mod human;
 // Fork: the Bright Data Browser API as a provider.
 pub mod brightdata;
+// Fork: sealed fields (fill --sealed).
 #[allow(dead_code)]
 pub mod pointer;
 #[allow(dead_code)]
@@ -60,6 +61,9 @@ pub mod render;
 #[allow(dead_code)]
 pub mod screenshot;
 pub(crate) mod scroll_settle;
+pub mod sealed;
+#[cfg(test)]
+mod sealed_e2e_tests;
 #[allow(dead_code)]
 pub mod snapshot;
 #[allow(dead_code)]

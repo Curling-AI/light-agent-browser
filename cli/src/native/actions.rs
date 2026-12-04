@@ -4524,7 +4524,10 @@ pub async fn execute_command(cmd: &Value, state: &mut DaemonState) -> Value {
         resp["code"] = json!("browser_quarantine");
         return resp;
     }
-    execute_command_flow(cmd, state).await
+    let mut resp = execute_command_flow(cmd, state).await;
+    // Fork: no response carries a sealed value (sealed.rs).
+    super::sealed::redact_tree(&mut resp);
+    resp
 }
 
 async fn execute_command_flow(cmd: &Value, state: &mut DaemonState) -> Value {
@@ -4660,6 +4663,12 @@ async fn execute_command_inner(cmd: &Value, state: &mut DaemonState) -> Value {
             Err(e) => error_response(&id, &super::browser::to_ai_friendly_error(&e)),
         };
         inject_lifecycle(&mut resp, state, false, false, false);
+        return resp;
+    }
+
+    // Fork: a sealed fill and `get origin` are answered before the command is
+    // broadcast or recorded, and a sealed field refuses reads (sealed.rs).
+    if let Some(resp) = super::sealed::gate(cmd, &id, state).await {
         return resp;
     }
 
@@ -9784,6 +9793,8 @@ async fn close_session(state: &mut DaemonState, forget_settings: bool) -> Result
         None => None,
     };
     close_all_browser_backends(state).await?;
+    // Fork: the sealed values go with the browser (sealed.rs).
+    super::sealed::forget_all();
     state.screenshot_renderer.shutdown().await;
     state.file_urls.clear();
     *state.poppy_guard.write().await = None;
@@ -17141,7 +17152,9 @@ pub(crate) async fn handle_har_stop(cmd: &Value, state: &mut DaemonState) -> Res
     if let Some(browser) = browser {
         log["browser"] = browser;
     }
-    let har = json!({ "log": log });
+    let mut har = json!({ "log": log });
+    // Fork: a HAR on disk carries no sealed value either (sealed.rs).
+    super::sealed::redact_tree(&mut har);
 
     let har_str = serde_json::to_string_pretty(&har)
         .map_err(|e| format!("Failed to serialize HAR: {}", e))?;
@@ -17446,7 +17459,8 @@ async fn flow_active_field_value(state: &DaemonState) -> Option<String> {
     .await
     .ok()?
     .as_str()
-    .map(String::from)
+    // Fork: a recorded flow keeps no sealed value (sealed.rs).
+    .map(super::sealed::redact_str)
 }
 
 /// What the focused element says about itself.

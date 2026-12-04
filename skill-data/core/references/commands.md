@@ -95,6 +95,7 @@ agent-browser dblclick @e1        # Double-click
 agent-browser dblclick @e1 --modifiers shift  # Double-click with Shift held
 agent-browser focus @e1           # Focus element
 agent-browser fill @e2 "text"     # Clear and fill (date/time/color/range set directly, color takes any CSS color; errors if readonly, disabled or not text)
+printf %s "$SECRET" | agent-browser fill @e2 --sealed --origin https://a.example  # Fill a secret from stdin and seal the field (Chrome, Lightpanda)
 agent-browser type @e2 "text"     # Type without clearing (--clear on a readonly field is an error)
 agent-browser press Enter         # Press key (alias: key)
 agent-browser press Control+a     # Key combination; dialogOpened: true if a dialog interrupts it
@@ -130,6 +131,12 @@ On Firefox, `fill`, `type`, `check`, `uncheck`, and `select` run the same preche
 
 `upload` fails with `file_not_found` when a path does not exist and with `not_file_input` when the target is not a file input; relative paths resolve against the current directory. `diff snapshot` compares against the last snapshot taken on the tab with that snapshot's options, failing with `no_baseline` when there is none and `baseline_mismatch` when a named option differs.
 
+### Sealed fill
+
+`fill <sel> --sealed --origin <origin>` is for a caller that fills a secret it must not show to whoever reads the page, such as an AI agent: a password, a card or an identity number held outside the conversation. The value is read from stdin, never from the arguments, and one trailing line break is dropped. Run `get origin <sel>` first: it returns `origin` (the field's frame, `null` for an opaque one), `visible`, a `reason` when it is not (`not-fillable`, `hidden`, `zero-size`, `disabled`, `readonly`, `covered`) and `field` (`tag`, `type`, `autocomplete`, `fillable`). The fill checks again and is refused with a stable `code`: `origin_mismatch` when the frame's origin is not exactly `--origin`, `not_fillable`, `not_visible` (with `data.reason`), `stale_ref`, `no_value` (empty stdin) or `unsupported` (Firefox and WebDriver backends). On Lightpanda, which lays pages out without painting them, a field counts as covered only when an element other than a label sits at its center.
+
+A filled field is sealed. The snapshot shows `[sealed]` instead of its value. `get value`, `get text`, `get html` and `get attr` on it are refused with code `sealed`; `eval`, `wait --fn`, `addscript` and `addinitscript` are refused with code `sealed_page` until the main frame navigates (a sealed field in any frame counts). Screenshots and the screenshot renderer draw it masked. The value is replaced by `[sealed]` in every response, console message, request log and HAR, also URL-encoded, form-encoded and JSON-escaped, so a page that echoes it after the form posts shows `[sealed]` too. Values shorter than four characters are not searched for. The daemon keeps the value only in memory, until its tab closes. MCP has no sealed fill: the value must come from a trusted caller, never from a model's tool arguments. Whoever can run scripts or talk CDP to the browser outside the daemon is not stopped by any of this.
+
 For `fill` and `type`, put options before the optional `--` marker. Text after the marker is literal, including values that look like flags. For example, `agent-browser fill @e2 -- --json` fills with `--json`, and `agent-browser type @e2 --clear --delay 10 -- --clear` clears the field, then types `--clear`. MCP `agent_browser_fill` and `agent_browser_type` pass typed `text` values literally, so they do not need the marker.
 
 MCP tools pass typed values literally where they are emitted as positionals (`fill` and `type` text, `select` values, `press` and `keyboard` text, `auth save` and `auth login` names and credential values, `webmcp invoke` tool names, `webmcp result` invocation ids, `plugin run` names and request types, and the other covered commands; `frameId` for `webmcp invoke` is still refused when it starts with `-`). In every other free-form field (for example storage, cookie, credential and wait values, and option values), MCP refuses a value that equals a global CLI token or has the form `--<global>=...`, such as `-v`, `-q`, `-p`, `--help`, `--session` or `--json=1`, because the CLI could read it as a global flag. Examples: `wait_for_text "--help"`, `storage_set` with value `-v`, `cookies_set` with value `-q`, `set_credentials` with password `-p`, `find` with `action: "fill"` and text `--json`, and `chat "--help"`. There is no workaround for those fields yet; use `agent_browser_fill` for flag-shaped text input. Carrying such values as data in every field is a planned follow-up.
@@ -149,7 +156,8 @@ A click or dblclick result includes `dialogOpened: true` when a page dialog inte
 ```bash
 agent-browser get text @e1        # Get element text
 agent-browser get html @e1        # Get innerHTML
-agent-browser get value @e1       # Get input value
+agent-browser get value @e1       # Get input value (a password field reads as ********)
+agent-browser get origin @e1      # Origin of the field's frame, and whether it is visible and takes text
 agent-browser get attr @e1 href   # Get attribute
 agent-browser get title           # Get page title
 agent-browser get url             # Get current URL

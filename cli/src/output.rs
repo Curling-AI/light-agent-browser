@@ -1576,6 +1576,11 @@ fn print_primary_response(resp: &Response, action: Option<&str>, opts: &OutputOp
             }
             return;
         }
+        // Fork: a sealed fill and a field's origin (native/sealed.rs).
+        if let Some(line) = crate::native::sealed::summary(action, data) {
+            println!("{}", line);
+            return;
+        }
         // Boolean results
         if let Some(visible) = data.get("visible").and_then(|v| v.as_bool()) {
             println!("{}", visible);
@@ -2752,6 +2757,21 @@ prints a warning. These checks apply to Chrome and Firefox; the WebDriver backen
 without them.
 Put flags before --. Text after -- is literal, including values that look like flags.
 
+Sealed fill (Chrome and Lightpanda):
+  agent-browser fill <selector> --sealed --origin <origin>
+For a caller that fills a secret it must not show to whoever reads the page, such as
+an AI agent. The value is read from stdin, never from the arguments, and one trailing
+line break is dropped. The fill is refused unless the field's frame has exactly that
+origin (code origin_mismatch), the field takes text (not_fillable) and it is visible
+where it is drawn (not_visible, with a reason: hidden, zero-size, disabled, readonly,
+covered). Check both first with `get origin <selector>`. The filled field is then
+sealed: the snapshot shows [sealed] instead of its value, get value, text, html and
+attr on it are refused (code sealed), eval, wait --fn, addscript and addinitscript
+are refused (code sealed_page) until the main frame navigates, screenshots draw it
+masked, and the value is replaced by [sealed] in every response, console message,
+request log and HAR, also URL- and JSON-encoded. The value stays in the daemon's
+memory until its tab closes. MCP has no sealed fill.
+
 Global Options:
   --json               Output as JSON
   --session <name>     Session name: Unicode letters/numbers, hyphens, and underscores only
@@ -2761,6 +2781,7 @@ Examples:
   agent-browser fill @e3 "Hello World"
   agent-browser fill "input[name='search']" "query"
   agent-browser fill "#search" -- --json
+  printf %s "$SECRET" | agent-browser fill @e3 --sealed --origin https://accounts.example.com
 "##
         }
         "type" => {
@@ -3442,7 +3463,9 @@ Retrieves various types of information from elements or the page.
 Subcommands:
   text <selector>            Get text content of element
   html <selector>            Get inner HTML of element
-  value <selector>           Get value of input element
+  value <selector>           Get value of input element (a password field reads as ********)
+  origin <selector>          Get the origin of the field's frame, and whether it is visible
+                             and takes text (see fill --sealed)
   attr <selector> <name>     Get attribute value
   title                      Get page title
   url                        Get current URL
@@ -3460,6 +3483,7 @@ Examples:
   agent-browser get text @e1
   agent-browser get html "#content"
   agent-browser get value "#email-input"
+  agent-browser get origin @e3
   agent-browser get attr "#link" href
   agent-browser get title
   agent-browser get url
@@ -5207,6 +5231,7 @@ Core Commands:
   dblclick <sel>             Double-click element
   type <sel> <text>          Type into element
   fill <sel> <text>          Clear and fill
+  fill <sel> --sealed --origin <o>  Fill a secret from stdin and seal the field
   press <key>                Press key (Enter, Tab, Control+a)
   keyboard type <text>       Type at current focus (no selector)
   keyboard inserttext <text> Insert text without key events
@@ -5234,7 +5259,7 @@ Navigation:
   reload                     Reload page
 
 Get Info:  agent-browser get <what> [selector]
-  text, html, value, attr <name>, title, url, count, box, styles, cdp-url
+  text, html, value, attr <name>, title, url, count, box, styles, cdp-url, origin
 
 Check State:  agent-browser is <what> <selector>
   visible, enabled, checked

@@ -2481,8 +2481,10 @@ pub async fn get_element_inner_html(
         .unwrap_or_default())
 }
 
+/// Fork: a password field reads as a fixed mask, sealed or not
+/// (native/sealed.rs `PASSWORD_MASK`).
 pub(crate) const ELEMENT_INPUT_VALUE_JS: &str =
-    "function() { return typeof this.value === 'string' ? this.value : ''; }";
+    "function() { if (String(this.type || '').toLowerCase() === 'password') return '********'; return typeof this.value === 'string' ? this.value : ''; }";
 
 pub async fn get_element_input_value(
     client: &CdpClient,

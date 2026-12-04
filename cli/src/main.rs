@@ -1892,6 +1892,20 @@ fn main() {
         return;
     }
     attach_input_mode(&mut cmd, &flags);
+    // Fork: a sealed fill's value comes from stdin, never argv (native/sealed.rs).
+    if let Err(e) = crate::native::sealed::take_stdin_value(&mut cmd) {
+        if flags.json {
+            // The same code the daemon gives a sealed fill without a value.
+            print_json_value(json!({
+                "success": false,
+                "error": e,
+                "code": crate::native::sealed::CODE_NO_VALUE,
+            }));
+        } else {
+            eprintln!("{}", color::red(&e));
+        }
+        exit(1);
+    }
     if cmd.get("action").and_then(|v| v.as_str()) == Some("poppy_join") {
         cmd["cwd"] = json!(std::env::current_dir()
             .map(|dir| dir.to_string_lossy().into_owned())
