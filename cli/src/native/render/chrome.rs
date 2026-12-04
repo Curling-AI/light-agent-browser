@@ -308,6 +308,7 @@ impl ChromeRenderer {
                 .clone()
                 .or_else(|| request.target.then(|| format!("[{}]", TARGET_ATTR))),
             path: None,
+            format_warning: None,
             full_page: request.full_page,
             format: if request.format == "jpeg" {
                 "jpeg".to_string()

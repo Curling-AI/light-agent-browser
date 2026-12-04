@@ -313,6 +313,7 @@ pub async fn press_char(
             windows_virtual_key_code: Some(key.key_code),
             modifiers,
             location: None,
+            commands: None,
         },
     )
     .await?;
@@ -329,6 +330,7 @@ pub async fn press_char(
             windows_virtual_key_code: Some(key.key_code),
             modifiers,
             location: None,
+            commands: None,
         },
     )
     .await?;
@@ -348,6 +350,7 @@ fn shift_event(event_type: &str) -> DispatchKeyEventParams {
         windows_virtual_key_code: Some(16),
         modifiers: (event_type == "keyDown").then_some(SHIFT_MODIFIER),
         location: Some(1),
+        commands: None,
     }
 }
 

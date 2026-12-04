@@ -492,6 +492,7 @@ pub struct DaemonOptions<'a> {
     pub allow_file_access: bool,
     pub hide_scrollbars: bool,
     pub webgpu: bool,
+    pub smooth_scrolling: bool,
     pub profile: Option<&'a str>,
     pub state: Option<&'a str>,
     pub provider: Option<&'a str>,
@@ -539,6 +540,7 @@ impl DaemonOptions<'static> {
             allow_file_access: false,
             hide_scrollbars: true,
             webgpu: false,
+            smooth_scrolling: false,
             profile: None,
             state: None,
             provider: None,
@@ -631,6 +633,9 @@ fn apply_daemon_env(cmd: &mut Command, session: &str, opts: &DaemonOptions) {
     );
     if opts.webgpu {
         cmd.env("AGENT_BROWSER_WEBGPU", "1");
+    }
+    if opts.smooth_scrolling {
+        cmd.env("AGENT_BROWSER_SMOOTH_SCROLLING", "1");
     }
     if let Some(prof) = opts.profile {
         cmd.env("AGENT_BROWSER_PROFILE", prof);
@@ -1973,6 +1978,7 @@ mod tests {
             allow_file_access: false,
             hide_scrollbars: true,
             webgpu: false,
+            smooth_scrolling: false,
             profile: None,
             state: None,
             provider: None,
