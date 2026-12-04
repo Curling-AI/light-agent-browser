@@ -1751,6 +1751,32 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
+      "description": "Get the origin of the frame a field is in, and whether the field is visible and takes text.",
+      "inputSchema": {
+        "properties": {
+          "selector": {
+            "description": "Element @ref from snapshot, or a CSS selector.",
+            "type": "string"
+          },
+          "session": {
+            "description": "Isolated browser session name: Unicode letters, numbers, hyphens, and underscores.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "selector"
+        ],
+        "type": "object"
+      },
+      "name": "agent_browser_get_origin",
+      "profiles": [],
+      "title": "Get origin"
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
       "description": "Get computed styles for an element.",
       "inputSchema": {
         "properties": {

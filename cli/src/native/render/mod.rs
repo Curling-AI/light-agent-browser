@@ -521,7 +521,10 @@ const SERIALIZE_DOCUMENT_JS: &str = r#"(() => {
     const l = live[i], c = copies[i];
     const tag = l.tagName.toLowerCase();
     try {
-      if (tag === 'option') {
+      if (l.hasAttribute('data-agent-browser-sealed')) {
+        // Fork: a sealed field is drawn masked (native/sealed.rs).
+        if (tag === 'textarea') c.textContent = '********'; else c.setAttribute('value', '********');
+      } else if (tag === 'option') {
         if (l.selected) c.setAttribute('selected', ''); else c.removeAttribute('selected');
       } else if (tag === 'textarea') {
         c.textContent = l.value || '';
@@ -530,7 +533,8 @@ const SERIALIZE_DOCUMENT_JS: &str = r#"(() => {
         if (type === 'checkbox' || type === 'radio') {
           if (l.checked) c.setAttribute('checked', ''); else c.removeAttribute('checked');
         } else if (type === 'password') {
-          c.setAttribute('value', '*'.repeat((l.value || '').length));
+          // Fork: a fixed mask, which does not tell the length (native/sealed.rs).
+          c.setAttribute('value', '********');
         } else if (type !== 'file') {
           c.setAttribute('value', l.value == null ? '' : String(l.value));
         }

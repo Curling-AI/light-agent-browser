@@ -62,6 +62,10 @@ const TOOL_PDF: &str = "agent_browser_pdf";
 const TOOL_GET_TEXT: &str = "agent_browser_get_text";
 const TOOL_GET_HTML: &str = "agent_browser_get_html";
 const TOOL_GET_VALUE: &str = "agent_browser_get_value";
+// Fork: a field's frame origin and visibility (native/sealed.rs). Sealed
+// fill has no MCP tool on purpose: its value must come from a trusted
+// caller on the CLI's stdin, never from a model's tool arguments.
+const TOOL_GET_ORIGIN: &str = "agent_browser_get_origin";
 const TOOL_GET_ATTR: &str = "agent_browser_get_attr";
 const TOOL_GET_COUNT: &str = "agent_browser_get_count";
 const TOOL_GET_BOX: &str = "agent_browser_get_box";
@@ -1097,6 +1101,7 @@ fn tools() -> Vec<Value> {
         tool(TOOL_GET_TEXT, "Get text", "Get visible text from an element.", json!({ "selector": selector_schema() }), &["selector"]),
         tool(TOOL_GET_HTML, "Get HTML", "Get innerHTML from an element.", json!({ "selector": selector_schema() }), &["selector"]),
         tool(TOOL_GET_VALUE, "Get value", "Get an input value.", json!({ "selector": selector_schema() }), &["selector"]),
+        tool(TOOL_GET_ORIGIN, "Get origin", "Get the origin of the frame a field is in, and whether the field is visible and takes text.", json!({ "selector": selector_schema() }), &["selector"]),
         tool(TOOL_GET_URL, "Get URL", "Get the current page URL.", json!({}), &[]),
         tool(TOOL_GET_TITLE, "Get title", "Get the current page title.", json!({}), &[]),
         tool(
@@ -2313,6 +2318,7 @@ fn is_read_only_tool(name: &str) -> bool {
             | TOOL_GET_TEXT
             | TOOL_GET_HTML
             | TOOL_GET_VALUE
+            | TOOL_GET_ORIGIN
             | TOOL_GET_ATTR
             | TOOL_GET_COUNT
             | TOOL_GET_BOX
@@ -2584,6 +2590,7 @@ fn call_tool(params: Option<&Value>, config: &McpConfig) -> Result<Value, Protoc
         TOOL_GET_TEXT => call_get_selector(arguments, "text"),
         TOOL_GET_HTML => call_get_selector(arguments, "html"),
         TOOL_GET_VALUE => call_get_selector(arguments, "value"),
+        TOOL_GET_ORIGIN => call_get_selector(arguments, "origin"),
         TOOL_GET_ATTR => call_get_attr(arguments),
         TOOL_GET_COUNT => call_get_selector(arguments, "count"),
         TOOL_GET_BOX => call_get_selector(arguments, "box"),
@@ -5685,6 +5692,29 @@ mod tests {
                 .contains("state expects visible, hidden, attached, or detached"));
             assert!(error.message.contains(&format!("got '{}'", state)));
         }
+    }
+
+    #[test]
+    fn mcp_fill_never_seals() {
+        // Fork: a sealed fill takes its value on the CLI's stdin only; an MCP
+        // fill's words are text, even when they read like the flag.
+        let arguments = json!({ "selector": "@e1", "text": "--sealed --origin https://a.example" });
+        let args = text_command_args(&arguments, "fill").unwrap();
+        let flags = crate::flags::parse_flags(&args);
+        let cmd = crate::commands::parse_command(&crate::flags::clean_args(&args), &flags).unwrap();
+        assert!(cmd.get("sealed").is_none());
+        assert_eq!(cmd["value"], "--sealed --origin https://a.example");
+    }
+
+    #[test]
+    fn get_origin_tool_maps_to_the_cli_command() {
+        let args = vec!["get".to_string(), "origin".to_string(), "@e1".to_string()];
+        let flags = crate::flags::parse_flags(&args);
+        let cmd = crate::commands::parse_command(&crate::flags::clean_args(&args), &flags).unwrap();
+        assert_eq!(cmd["action"], crate::native::sealed::FIELD_ORIGIN_ACTION);
+        assert!(tools()
+            .iter()
+            .any(|tool| tool["name"].as_str() == Some(TOOL_GET_ORIGIN)));
     }
 
     #[test]
