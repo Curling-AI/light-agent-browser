@@ -190,9 +190,210 @@ pub fn refusal_hint(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Usage of `captcha solve`, for its parse errors and the help.
+pub const CAPTCHA_SOLVE_USAGE: &str = "captcha solve [--timeout <ms>]";
+
+/// How long `captcha solve` waits for the solver by default.
+const CAPTCHA_DEFAULT_TIMEOUT_MS: u64 = 60_000;
+
+/// How long the solver looks for a captcha on the page before it reports none
+/// (`detectTimeout`). Solving one takes longer, up to the command's timeout.
+const CAPTCHA_DETECT_MS: u64 = 30_000;
+
+/// The answer of a browser that has no `Captcha` domain, any but the Browser
+/// API.
+const CAPTCHA_UNSUPPORTED: &str = "captcha solve needs a Bright Data Browser API session (-p brightdata): this browser has no captcha solver";
+
+/// Parses `captcha solve [--timeout <ms>]` (hooked in `commands.rs`).
+pub fn parse_captcha(
+    rest: &[&str],
+    id: &str,
+) -> Result<serde_json::Value, crate::commands::ParseError> {
+    use crate::commands::ParseError;
+    match rest.first().copied() {
+        Some("solve") => {
+            let mut timeout = CAPTCHA_DEFAULT_TIMEOUT_MS;
+            let mut index = 1;
+            while index < rest.len() {
+                match rest[index] {
+                    "--timeout" => {
+                        let raw =
+                            rest.get(index + 1)
+                                .ok_or_else(|| ParseError::MissingArguments {
+                                    context: "captcha solve --timeout".to_string(),
+                                    usage: CAPTCHA_SOLVE_USAGE,
+                                })?;
+                        timeout =
+                            raw.parse::<u64>()
+                                .ok()
+                                .filter(|ms| *ms > 0)
+                                .ok_or_else(|| ParseError::InvalidValue {
+                                    message: format!(
+                                        "--timeout expects a number of ms above 0, got '{}'",
+                                        raw
+                                    ),
+                                    usage: CAPTCHA_SOLVE_USAGE,
+                                })?;
+                        index += 2;
+                    }
+                    other => {
+                        return Err(ParseError::InvalidValue {
+                            message: format!("Unknown captcha solve option: {}", other),
+                            usage: CAPTCHA_SOLVE_USAGE,
+                        })
+                    }
+                }
+            }
+            Ok(serde_json::json!({ "id": id, "action": "captcha_solve", "timeout": timeout }))
+        }
+        Some(other) => Err(ParseError::UnknownSubcommand {
+            subcommand: other.to_string(),
+            valid_options: &["solve"],
+        }),
+        None => Err(ParseError::MissingArguments {
+            context: "captcha".to_string(),
+            usage: CAPTCHA_SOLVE_USAGE,
+        }),
+    }
+}
+
+/// `captcha solve`: asks the Browser API to solve the captcha on the active
+/// page with `Captcha.solve`, one of Bright Data's own CDP commands, and
+/// reports the solver's answer: `status` is `solve_finished`, `solve_failed`,
+/// `not_detected` or `invalid`, with the captcha's `type` and the solver's
+/// `error` when it gives them. The solver also works on its own while a page
+/// loads; this is for a captcha a page shows after it loaded, such as a
+/// script sending the visitor to a captcha page. Once it solves one, Bright
+/// Data submits the captcha's form, so the page usually moves on.
+pub async fn handle_captcha_solve(
+    cmd: &serde_json::Value,
+    state: &super::actions::DaemonState,
+) -> Result<serde_json::Value, String> {
+    let timeout_ms = cmd
+        .get("timeout")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(CAPTCHA_DEFAULT_TIMEOUT_MS);
+    let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
+    let session_id = mgr.active_session_id()?.to_string();
+    // The command waits for the solver, not for the client's usual answer.
+    let previous = mgr.client.command_timeout();
+    mgr.client
+        .set_command_timeout(std::time::Duration::from_millis(timeout_ms).max(previous));
+    let reply = mgr
+        .client
+        .send_command(
+            "Captcha.solve",
+            Some(serde_json::json!({ "detectTimeout": timeout_ms.min(CAPTCHA_DETECT_MS) })),
+            Some(&session_id),
+        )
+        .await;
+    mgr.client.set_command_timeout(previous);
+    let reply = reply.map_err(|error| {
+        if captcha_domain_missing(&error) {
+            CAPTCHA_UNSUPPORTED.to_string()
+        } else {
+            error
+        }
+    })?;
+    Ok(serde_json::json!({
+        "status": reply.get("status").cloned().unwrap_or(serde_json::Value::Null),
+        "type": reply.get("type").cloned().unwrap_or(serde_json::Value::Null),
+        "error": reply.get("error").cloned().unwrap_or(serde_json::Value::Null),
+    }))
+}
+
+/// The line `captcha solve` prints for its answer (hooked in `output.rs`);
+/// None for other actions.
+pub fn captcha_solve_summary(action: Option<&str>, data: &serde_json::Value) -> Option<String> {
+    if action != Some("captcha_solve") {
+        return None;
+    }
+    let field = |name: &str| {
+        data.get(name)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+    };
+    let kind = match field("type") {
+        "" => String::new(),
+        kind => format!(" ({})", kind),
+    };
+    Some(match field("status") {
+        "solve_finished" => format!(
+            "{} Captcha solved{}",
+            crate::color::success_indicator(),
+            kind
+        ),
+        "not_detected" => "No captcha found on the page".to_string(),
+        status => {
+            let error = match field("error") {
+                "" => String::new(),
+                error => format!(": {}", error),
+            };
+            format!(
+                "{} Captcha not solved ({}){}{}",
+                crate::color::error_indicator(),
+                status,
+                kind,
+                error
+            )
+        }
+    })
+}
+
+/// Whether a CDP error says the browser has no `Captcha.solve`.
+fn captcha_domain_missing(error: &str) -> bool {
+    error.contains("wasn't found") || error.contains("-32601")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captcha_solve_parses_its_timeout() {
+        let command = parse_captcha(&["solve"], "1").unwrap();
+        assert_eq!(command["action"], "captcha_solve");
+        assert_eq!(command["timeout"], CAPTCHA_DEFAULT_TIMEOUT_MS);
+        let command = parse_captcha(&["solve", "--timeout", "5000"], "1").unwrap();
+        assert_eq!(command["timeout"], 5000);
+        for bad in [
+            vec!["solve", "--timeout"],
+            vec!["solve", "--timeout", "0"],
+            vec!["solve", "--timeout", "soon"],
+            vec!["solve", "--wait"],
+            vec!["check"],
+            vec![],
+        ] {
+            assert!(parse_captcha(&bad, "1").is_err(), "{:?}", bad);
+        }
+    }
+
+    #[test]
+    fn captcha_solve_summary_names_the_outcome() {
+        let line =
+            |data: serde_json::Value| captcha_solve_summary(Some("captcha_solve"), &data).unwrap();
+        assert!(
+            line(serde_json::json!({"status": "solve_finished", "type": "usercaptcha"}))
+                .contains("Captcha solved (usercaptcha)")
+        );
+        assert_eq!(
+            line(serde_json::json!({"status": "not_detected"})),
+            "No captcha found on the page"
+        );
+        assert!(
+            line(serde_json::json!({"status": "solve_failed", "error": "timeout"}))
+                .contains("Captcha not solved (solve_failed): timeout")
+        );
+        assert!(captcha_solve_summary(Some("cookies_get"), &serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn a_browser_without_the_captcha_domain_is_named() {
+        assert!(captcha_domain_missing(
+            "CDP error (Captcha.solve): 'Captcha.solve' wasn't found"
+        ));
+        assert!(!captcha_domain_missing("CDP command timed out after 85s"));
+    }
 
     fn basic(user: &str, pass: &str) -> Option<Vec<(String, String)>> {
         let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));

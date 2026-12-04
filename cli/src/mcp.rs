@@ -134,6 +134,8 @@ const TOOL_STATE_LIST: &str = "agent_browser_state_list";
 const TOOL_STATE_CLEAR: &str = "agent_browser_state_clear";
 const TOOL_STATE_SHOW: &str = "agent_browser_state_show";
 const TOOL_STATE_CLEAN: &str = "agent_browser_state_clean";
+// Fork: Bright Data's captcha solver (native/brightdata.rs).
+const TOOL_CAPTCHA_SOLVE: &str = "agent_browser_captcha_solve";
 const TOOL_STATE_RENAME: &str = "agent_browser_state_rename";
 const TOOL_TAP: &str = "agent_browser_tap";
 const TOOL_SWIPE: &str = "agent_browser_swipe";
@@ -419,6 +421,7 @@ const STATE_PROFILE_TOOLS: &[&str] = &[
     TOOL_STATE_SHOW,
     TOOL_STATE_CLEAN,
     TOOL_STATE_RENAME,
+    TOOL_CAPTCHA_SOLVE,
     TOOL_SESSION,
     TOOL_SESSION_LIST,
     TOOL_SESSION_ID,
@@ -1747,6 +1750,13 @@ fn parity_tools() -> Vec<Value> {
             &["path"],
         ),
         tool(
+            TOOL_CAPTCHA_SOLVE,
+            "Captcha solve",
+            "Bright Data Browser API sessions only (-p brightdata): ask its solver to solve the captcha on the page now (Captcha.solve) and return its status: solve_finished, solve_failed, not_detected or invalid. The Browser API also solves captchas by itself while a page loads; this is for one a page shows after it loaded. Any other browser fails.",
+            json!({ "timeout": { "type": "integer", "minimum": 1, "description": "Milliseconds to wait for the solver (default 60000); it looks for a captcha for up to 30000 of them." } }),
+            &[],
+        ),
+        tool(
             TOOL_STATE_CLEAN,
             "State clean",
             "Delete old saved states.",
@@ -2666,6 +2676,7 @@ fn call_tool(params: Option<&Value>, config: &McpConfig) -> Result<Value, Protoc
         TOOL_STATE_CLEAR => call_state_clear(arguments),
         TOOL_STATE_SHOW => call_state_path(arguments, "show"),
         TOOL_STATE_CLEAN => call_state_clean(arguments),
+        TOOL_CAPTCHA_SOLVE => call_captcha_solve(arguments),
         TOOL_STATE_RENAME => call_state_rename(arguments),
         TOOL_TAP => call_simple_selector(arguments, "tap"),
         TOOL_SWIPE => call_swipe(arguments),
@@ -3508,6 +3519,20 @@ fn pdf_args(arguments: &Value) -> Result<LiteralArgs, ProtocolError> {
     options.push("pdf".to_string());
     let path = required_string(arguments, "path")?;
     Ok(literal_positionals(options, vec![path]))
+}
+
+/// Fork: `captcha solve [--timeout <ms>]`, for a Bright Data Browser API
+/// session (native/brightdata.rs).
+fn call_captcha_solve(arguments: &Value) -> Result<Value, ProtocolError> {
+    call_cli_tool(arguments, captcha_solve_args(arguments)?, None)
+}
+
+fn captcha_solve_args(arguments: &Value) -> Result<Vec<String>, ProtocolError> {
+    let mut args = vec!["captcha".to_string(), "solve".to_string()];
+    if let Some(timeout) = optional_u64(arguments, "timeout")? {
+        args.extend(["--timeout".to_string(), timeout.to_string()]);
+    }
+    Ok(args)
 }
 
 fn call_state_path(arguments: &Value, sub: &str) -> Result<Value, ProtocolError> {
@@ -5644,6 +5669,34 @@ mod tests {
                 .contains("state expects visible, hidden, attached, or detached"));
             assert!(error.message.contains(&format!("got '{}'", state)));
         }
+    }
+
+    #[test]
+    fn captcha_solve_tool_maps_to_the_cli_command() {
+        let tool = tools()
+            .into_iter()
+            .find(|tool| tool["name"].as_str() == Some(TOOL_CAPTCHA_SOLVE))
+            .unwrap();
+        assert!(tool["inputSchema"]["required"]
+            .as_array()
+            .is_none_or(|required| required.is_empty()));
+        for (arguments, want_args, want_timeout) in [
+            (json!({}), vec!["captcha", "solve"], 60_000),
+            (
+                json!({ "timeout": 90000 }),
+                vec!["captcha", "solve", "--timeout", "90000"],
+                90_000,
+            ),
+        ] {
+            let args = captcha_solve_args(&arguments).unwrap();
+            assert_eq!(args, want_args);
+            let flags = crate::flags::parse_flags(&args);
+            let command =
+                crate::commands::parse_command(&crate::flags::clean_args(&args), &flags).unwrap();
+            assert_eq!(command["action"], "captcha_solve");
+            assert_eq!(command["timeout"], want_timeout);
+        }
+        assert!(captcha_solve_args(&json!({ "timeout": "soon" })).is_err());
     }
 
     #[test]

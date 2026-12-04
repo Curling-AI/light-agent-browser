@@ -450,6 +450,8 @@ const ALLOWED_COMMANDS: &[&str] = &[
     "clipboard",
     "session",
     "webmcp",
+    // Fork: Bright Data's captcha solver (native/brightdata.rs).
+    "captcha",
     "flow",
     "read",
     "a11y",

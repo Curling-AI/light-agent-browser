@@ -499,6 +499,15 @@ agent-browser state save auth.json    # Save cookies, storage, auth state
 agent-browser state load auth.json    # Restore saved state
 ```
 
+## Bright Data captcha solver
+
+```bash
+agent-browser -p brightdata captcha solve                 # Solve the captcha on the page now; prints the solver's status
+agent-browser -p brightdata captcha solve --timeout 90000 # Wait up to 90 s (default 60 s)
+```
+
+Only a Bright Data Browser API session (`-p brightdata`) has the solver; any other browser fails with a message that says so. The Browser API solves the captchas it meets while a page loads by itself, so use this for a captcha a page shows after it loaded, such as a script that sends the page to a captcha. The status is `solve_finished`, `solve_failed`, `not_detected` (no captcha on the page), or `invalid`. Once a captcha is solved, Bright Data submits its form and the page usually moves on, so take a fresh `snapshot -i`. The MCP tool is `agent_browser_captcha_solve`.
+
 ## Live Streaming
 
 ```bash
