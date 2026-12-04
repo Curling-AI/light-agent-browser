@@ -19,7 +19,6 @@ agent-browser click <sel> --modifiers control,shift  # Hold keys during the clic
 agent-browser dblclick <sel>          # Double-click
 agent-browser dblclick <sel> --modifiers shift  # Double-click with Shift held
 agent-browser fill <sel> <text>       # Clear and fill
-agent-browser fill <sel> --sealed --origin <origin>  # Fill a secret from stdin and seal the field
 agent-browser type <sel> <text>       # Type without clearing
 agent-browser press <key>             # Press key (Enter, Tab, Control+a) (alias: key); dialogOpened: true if a dialog interrupts it
 agent-browser keyboard type <text>    # Type at current focus (no selector needed)
@@ -108,8 +107,7 @@ In Chrome and Firefox, input commands that can start a scroll of their own, incl
 ```bash
 agent-browser get text <sel>          # Get text content
 agent-browser get html <sel>          # Get innerHTML
-agent-browser get value <sel>         # Get input value (a password field reads as ********)
-agent-browser get origin <sel>        # Origin of the field's frame, and whether it is visible
+agent-browser get value <sel>         # Get input value
 agent-browser get attr <sel> <attr>   # Get attribute
 agent-browser get title               # Get page title
 agent-browser get url                 # Get current URL
@@ -117,6 +115,7 @@ agent-browser get cdp-url             # Get CDP WebSocket URL
 agent-browser get count <sel>         # Count matching elements
 agent-browser get box <sel>           # Get bounding box
 agent-browser get styles <sel>        # Get computed styles
+agent-browser get origin <sel>        # Origin of the field's frame, and whether it is visible
 ```
 
 `get cdp-url` reports the CDP WebSocket URL of a browser that is already running. It requires a running browser and never launches one. A batch containing only `get cdp-url` commands also skips browser launch. A mixed batch can launch a browser for its other commands.
