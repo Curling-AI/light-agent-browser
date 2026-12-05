@@ -3,6 +3,16 @@ title: "Changelog"
 navTitle: "Changelog"
 ---
 
+## v0.44.1
+
+<p className="text-[#888] text-sm">December 5, 2026</p>
+
+### Improvements
+
+- **Captcha solver in its own MCP profile** - `agent_browser_captcha_solve` moves from the `state` tools profile to a new `brightdata` profile that holds only that tool, because only a `-p brightdata` session can answer it. Enable it with `agent-browser mcp --tools core,brightdata`; `--tools all` still includes it. `agent_browser_tools_profiles` and `agent-browser mcp --help` list the new profile (#46)
+
+---
+
 ## v0.44.0
 
 <p className="text-[#888] text-sm">December 4, 2026</p>

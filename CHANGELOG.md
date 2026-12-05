@@ -1,8 +1,19 @@
 # light-agent-browser
 
-## 0.44.0
+## 0.44.1
 
 <!-- release:start -->
+### Improvements
+
+- **Captcha solver in its own MCP profile** - `agent_browser_captcha_solve` moves from the `state` tools profile to a new `brightdata` profile that holds only that tool, because only a `-p brightdata` session can answer it. Enable it with `agent-browser mcp --tools core,brightdata`; `--tools all` still includes it. `agent_browser_tools_profiles` and `agent-browser mcp --help` list the new profile (#46)
+
+### Contributors
+
+- @m4n3z40
+<!-- release:end -->
+
+## 0.44.0
+
 ### New Features
 
 - **Sealed fill** - `fill <selector> --sealed --origin <origin>` fills a secret, such as a password, a card, or an identity number, that the caller passes on stdin and must not show to whoever reads the page, such as an AI agent. The fill is refused unless the field's frame has exactly that origin and the field takes text and is visible: not hidden, not zero-size, not disabled or readonly, and not covered by another element. The filled field is then sealed. The snapshot shows `[sealed]` instead of its value, and `get value`, `get text`, `get html`, and `get attr` on it are refused with code `sealed`. `eval`, `wait --fn`, `addscript`, and `addinitscript` are refused with code `sealed_page` until the main frame navigates. Screenshots draw the field masked. Every response, console message, request log, HAR, and recorded flow has the value replaced by `[sealed]`, also URL-, form-, and JSON-encoded. The value stays in the daemon's memory until its tab closes. Refusals carry stable codes: `origin_mismatch` (with `data.origin`), `not_visible` (with `data.reason`), `not_fillable`, `stale_ref`, `no_value`, and `unsupported` on Firefox and WebDriver backends. It works on Chrome and Lightpanda. MCP has no sealed fill, because the value must come from a trusted caller and not from a model's tool arguments (#44)
@@ -15,7 +26,6 @@
 ### Contributors
 
 - @m4n3z40
-<!-- release:end -->
 
 ## 0.43.0
 
