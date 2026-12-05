@@ -5016,6 +5016,7 @@ Tool profiles:
   tabs       Back/forward/reload, tabs, windows, frames, dialogs
   react      React tree/inspect/renders/suspense, vitals, pushstate
   mobile     Viewport/device/geolocation/media, touch, swipe, mouse, keyboard
+  brightdata Bright Data Browser API sessions (-p brightdata): captcha solve
   all        Every MCP tool, including the full typed CLI parity surface
 
 Common tools include:

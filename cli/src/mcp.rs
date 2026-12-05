@@ -241,6 +241,8 @@ enum ToolProfile {
     React,
     Mobile,
     Webmcp,
+    // Fork: tools that need the Bright Data Browser API (native/brightdata.rs).
+    Brightdata,
     All,
 }
 
@@ -255,6 +257,7 @@ impl ToolProfile {
             "react" | "web" => Some(Self::React),
             "mobile" | "ios" => Some(Self::Mobile),
             "webmcp" => Some(Self::Webmcp),
+            "brightdata" => Some(Self::Brightdata),
             "all" | "full" => Some(Self::All),
             _ => None,
         }
@@ -270,6 +273,7 @@ impl ToolProfile {
             Self::React => "react",
             Self::Mobile => "mobile",
             Self::Webmcp => "webmcp",
+            Self::Brightdata => "brightdata",
             Self::All => "all",
         }
     }
@@ -284,6 +288,7 @@ impl ToolProfile {
             Self::React => "React tree inspection, render recording, Suspense inspection, Web Vitals, SPA pushstate, and init-script removal.",
             Self::Mobile => "Viewport/device/geolocation/media emulation plus touch, swipe, and lower-level mouse tools.",
             Self::Webmcp => "Experimental page-provided WebMCP discovery, invocation, detached results, and cancellation.",
+            Self::Brightdata => "Bright Data Browser API sessions (-p brightdata): the captcha solver for a captcha a page shows after it loaded.",
             Self::All => "Every MCP tool, including the full typed CLI parity surface.",
         }
     }
@@ -298,6 +303,7 @@ impl ToolProfile {
             Self::React => REACT_PROFILE_TOOLS,
             Self::Mobile => MOBILE_PROFILE_TOOLS,
             Self::Webmcp => WEBMCP_PROFILE_TOOLS,
+            Self::Brightdata => BRIGHTDATA_PROFILE_TOOLS,
             Self::All => &[],
         }
     }
@@ -393,6 +399,10 @@ const WEBMCP_PROFILE_TOOLS: &[&str] = &[
     TOOL_WEBMCP_CANCEL,
 ];
 
+// Fork: only a Bright Data Browser API session answers these, so they stay
+// out of the default profile.
+const BRIGHTDATA_PROFILE_TOOLS: &[&str] = &[TOOL_CAPTCHA_SOLVE];
+
 const NETWORK_PROFILE_TOOLS: &[&str] = &[
     TOOL_SET_HEADERS,
     TOOL_SET_CREDENTIALS,
@@ -425,7 +435,6 @@ const STATE_PROFILE_TOOLS: &[&str] = &[
     TOOL_STATE_SHOW,
     TOOL_STATE_CLEAN,
     TOOL_STATE_RENAME,
-    TOOL_CAPTCHA_SOLVE,
     TOOL_SESSION,
     TOOL_SESSION_LIST,
     TOOL_SESSION_ID,
@@ -813,6 +822,7 @@ fn tool_profile_names() -> Vec<&'static str> {
         ToolProfile::React,
         ToolProfile::Mobile,
         ToolProfile::Webmcp,
+        ToolProfile::Brightdata,
         ToolProfile::All,
     ]
     .iter()
@@ -830,6 +840,7 @@ fn tool_profile_summaries() -> Vec<Value> {
         ToolProfile::React,
         ToolProfile::Mobile,
         ToolProfile::Webmcp,
+        ToolProfile::Brightdata,
         ToolProfile::All,
     ]
     .iter()
@@ -5745,6 +5756,48 @@ mod tests {
         assert!(captcha_solve_args(&json!({ "timeout": "soon" })).is_err());
     }
 
+    // Fork: the solver only answers in a Bright Data Browser API session, so
+    // it has a profile of its own instead of sitting in the default list or
+    // among the state tools.
+    #[test]
+    fn captcha_solve_tool_is_in_the_brightdata_profile_only() {
+        let config = parse_mcp_config(&["--tools".into(), "core,brightdata".into()]).unwrap();
+        assert!(config.allows(TOOL_CAPTCHA_SOLVE));
+        assert!(config.allows(TOOL_OPEN));
+        assert_eq!(BRIGHTDATA_PROFILE_TOOLS, &[TOOL_CAPTCHA_SOLVE]);
+        for profile in [
+            ToolProfile::Core,
+            ToolProfile::Network,
+            ToolProfile::State,
+            ToolProfile::Debug,
+            ToolProfile::Tabs,
+            ToolProfile::React,
+            ToolProfile::Mobile,
+            ToolProfile::Webmcp,
+        ] {
+            assert!(
+                !profile.tools().contains(&TOOL_CAPTCHA_SOLVE),
+                "{} lists the captcha solver",
+                profile.name()
+            );
+        }
+        assert!(McpConfig::all().allows(TOOL_CAPTCHA_SOLVE));
+
+        let result = call_tool(
+            Some(&json!({ "name": TOOL_TOOLS_PROFILES, "arguments": {} })),
+            &McpConfig::default(),
+        )
+        .unwrap();
+        let profile = result["structuredContent"]["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|profile| profile["name"] == "brightdata")
+            .unwrap();
+        assert_eq!(profile["toolCount"], 1);
+        assert_eq!(profile["usage"], "agent-browser mcp --tools brightdata");
+    }
+
     #[test]
     fn wait_for_selector_state_is_optional_and_maps_to_cli() {
         let selector_tool = tools()
@@ -6128,6 +6181,7 @@ mod tests {
             ToolProfile::React,
             ToolProfile::Mobile,
             ToolProfile::Webmcp,
+            ToolProfile::Brightdata,
         ];
         let mut tools = tools();
         tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));

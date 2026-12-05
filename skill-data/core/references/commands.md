@@ -619,6 +619,7 @@ Profiles:
 - `tabs` - Back/forward/reload, tabs, windows, frames, dialogs
 - `react` - React tree/inspect/renders/suspense, vitals, pushstate
 - `mobile` - Viewport/device/geolocation/media, touch, swipe, mouse, keyboard
+- `brightdata` - Bright Data Browser API sessions (`-p brightdata`): `agent_browser_captcha_solve`
 - `all` - Every MCP tool, including the full typed CLI parity surface
 
 Common tools include:
