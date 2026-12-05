@@ -282,7 +282,7 @@
       },
       "name": "agent_browser_captcha_solve",
       "profiles": [
-        "state"
+        "brightdata"
       ],
       "title": "Captcha solve"
     },
