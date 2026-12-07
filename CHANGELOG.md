@@ -1,8 +1,20 @@
 # light-agent-browser
 
-## 0.44.1
+## 0.44.2
 
 <!-- release:start -->
+### Bug Fixes
+
+- **Sealed values stay out of Chrome's profile** - Chrome writes what a form without a password field sends into its profile: the POST body into its session file, the fields into its autofill database, a GET form's URL into its history, and the pages into its cache. Without `--profile`, agent-browser now opens Chrome's pages in an off-the-record browser context, so none of that reaches the temporary profile on disk, including a value `fill --sealed` keeps out of every response. New tabs, popups, the `state save` scratch page, downloads, and permission grants use the same context, and a session that attaches over `--cdp` to such a local browser opens its pages there too. With `--profile` or `--extension`, Chrome keeps its default context and writes to the profile as before (#48)
+- **Sealed fill on Lightpanda accepts fields in a line** - Lightpanda gives an input no width, so the button or label that follows a field starts on top of it, and `fill --sealed` refused visible fields, such as a password next to its sign-in button or a lone one-time code field, as `not_visible` (`covered`). On Lightpanda a field now counts as covered only when the element at its center sits in an overlay with `position: absolute` or `fixed` that takes pointer events and is not the field's own label (#48)
+
+### Contributors
+
+- @m4n3z40
+<!-- release:end -->
+
+## 0.44.1
+
 ### Improvements
 
 - **Captcha solver in its own MCP profile** - `agent_browser_captcha_solve` moves from the `state` tools profile to a new `brightdata` profile that holds only that tool, because only a `-p brightdata` session can answer it. Enable it with `agent-browser mcp --tools core,brightdata`; `--tools all` still includes it. `agent_browser_tools_profiles` and `agent-browser mcp --help` list the new profile (#46)
@@ -10,7 +22,6 @@
 ### Contributors
 
 - @m4n3z40
-<!-- release:end -->
 
 ## 0.44.0
 
