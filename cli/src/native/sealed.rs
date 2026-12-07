@@ -320,16 +320,33 @@ const FIELD_PROBE_JS: &str = r#"function() {
   };
 }"#;
 
-/// Lightpanda lays a page out but does not paint it, and its layout puts a
-/// label, often not the field's own, at the center of a labeled field. So on
-/// Lightpanda a field counts as covered only when another element that is not
-/// a label sits at its center, as an overlay does. Chrome gets the browser's
-/// own hit test through every frame (`place_object_click_point`).
+/// Lightpanda lays a page out but does not paint it, and its layout gives an
+/// input no width: the next label or button in the line starts on top of the
+/// field, so `elementFromPoint` at the field's center names that neighbour. On
+/// Lightpanda a field therefore counts as covered only when the element at its
+/// center sits in an overlay: it, or an ancestor it does not share with the
+/// field, is taken out of the flow (`position: absolute` or `fixed`) and takes
+/// pointer events, and it is not the field's own label. Lightpanda misses an
+/// overlay its layout does not place over the field, such as a `height: 100%`
+/// dialog it lays out 20 px tall, or one a page draws with in-flow tricks such
+/// as negative margins; the CSS checks in `FIELD_PROBE_JS` still apply.
+/// Chrome gets the browser's own hit test through every frame
+/// (`place_object_click_point`).
 const LIGHTPANDA_HIT_JS: &str = r#"function() {
-  const r = this.getBoundingClientRect();
-  const hit = this.ownerDocument.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-  if (!hit || hit === this || this.contains(hit) || hit.tagName === 'LABEL') return 'field';
-  return 'covered';
+  const field = this;
+  const doc = field.ownerDocument;
+  const win = doc.defaultView;
+  const r = field.getBoundingClientRect();
+  const hit = doc.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  if (!hit || hit === field || field.contains(hit)) return 'field';
+  for (let node = hit; node && node.nodeType === 1 && !node.contains(field); node = node.parentElement) {
+    if (node.tagName === 'LABEL' && node.control === field) return 'field';
+    const style = win && win.getComputedStyle ? win.getComputedStyle(node) : null;
+    if (!style) break;
+    const overlay = style.position === 'absolute' || style.position === 'fixed';
+    if (overlay && style.pointerEvents !== 'none') return 'covered';
+  }
+  return 'field';
 }"#;
 
 /// Marks a sealed field: the attribute the renderer's serializer masks, and a

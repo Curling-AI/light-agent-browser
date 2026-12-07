@@ -556,6 +556,10 @@ pub struct CdpClient {
     /// Fork: how long a command waits for its response, in milliseconds;
     /// `cdp_command_timeout()` unless a provider needs longer (brightdata.rs).
     command_timeout_ms: AtomicU64,
+    /// Fork: the off-the-record browser context the session's pages open in
+    /// (`private_context.rs`), when agent-browser launched Chrome on a fresh
+    /// profile.
+    page_context: std::sync::OnceLock<String>,
 }
 
 struct ScreenshotGateState {
@@ -692,6 +696,17 @@ impl CdpClient {
     pub fn set_command_timeout(&self, timeout: Duration) {
         self.command_timeout_ms
             .store(timeout.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Fork: the browser context every page agent-browser opens goes to
+    /// (`private_context.rs`). `None` keeps Chrome's default context.
+    pub fn page_context(&self) -> Option<String> {
+        self.page_context.get().cloned()
+    }
+
+    /// Fork: sets [`Self::page_context`] once, at launch.
+    pub fn set_page_context(&self, context_id: String) {
+        let _ = self.page_context.set(context_id);
     }
 
     pub async fn connect(url: &str) -> Result<Self, String> {
@@ -1076,6 +1091,7 @@ impl CdpClient {
             cancel_tx,
             next_id: AtomicU64::new(1),
             command_timeout_ms: AtomicU64::new(cdp_command_timeout().as_millis() as u64),
+            page_context: std::sync::OnceLock::new(),
             pending,
             raw_pending,
             event_tx,

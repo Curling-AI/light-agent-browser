@@ -1169,12 +1169,27 @@ impl BrowserManager {
                 headless,
                 product_checked: false,
             };
-            if let Err(error) = manager.discover_and_attach_targets().await {
+            // Fork: the pages of a fresh profile open off the record
+            // (private_context.rs).
+            let fresh_profile = matches!(
+                &manager.browser_process,
+                Some(BrowserProcess::Chrome(chrome)) if chrome.fresh_profile
+            );
+            let attached = if fresh_profile {
+                match super::private_context::open(&manager.client).await {
+                    Ok(()) => manager.discover_and_attach_targets().await,
+                    Err(error) => Err(error),
+                }
+            } else {
+                manager.discover_and_attach_targets().await
+            };
+            if let Err(error) = attached {
                 let _ = manager
                     .close_with_timeout(Some(FAILED_INITIALIZATION_CLOSE_TIMEOUT))
                     .await;
                 return Err(error);
             }
+            super::private_context::close_other_pages(&manager.client).await;
             manager
         };
 
@@ -1409,6 +1424,8 @@ impl BrowserManager {
             manager.active_page_index = 0;
             manager.enable_domains_direct().await
         } else {
+            // Fork: share an off-the-record context (private_context.rs).
+            super::private_context::adopt(&manager.client, &manager.ws_url).await;
             manager.discover_and_attach_targets().await
         };
         if let Err(error) = initialization {
@@ -1442,7 +1459,9 @@ impl BrowserManager {
         let page_targets: Vec<TargetInfo> = result
             .target_infos
             .into_iter()
-            .filter(should_track_target)
+            .filter(|target| {
+                should_track_target(target) && super::private_context::owns(&self.client, target)
+            })
             .collect();
 
         if page_targets.is_empty() {
@@ -1453,6 +1472,7 @@ impl BrowserManager {
                     "Target.createTarget",
                     &CreateTargetParams {
                         url: "about:blank".to_string(),
+                        browser_context_id: self.client.page_context(),
                         ..Default::default()
                     },
                     None,
@@ -1779,6 +1799,7 @@ impl BrowserManager {
                 "Target.createTarget",
                 &CreateTargetParams {
                     url: "about:blank".to_string(),
+                    browser_context_id: self.client.page_context(),
                     ..Default::default()
                 },
                 None,
@@ -2590,6 +2611,7 @@ impl BrowserManager {
                 "Target.createTarget",
                 &CreateTargetParams {
                     url: "about:blank".to_string(),
+                    browser_context_id: self.client.page_context(),
                     ..Default::default()
                 },
                 None,
@@ -2997,6 +3019,7 @@ impl BrowserManager {
                 "Target.createTarget",
                 &CreateTargetParams {
                     url: target_url.to_string(),
+                    browser_context_id: self.client.page_context(),
                     ..Default::default()
                 },
                 None,
@@ -3403,7 +3426,10 @@ impl BrowserManager {
         self.client
             .send_command(
                 "Browser.grantPermissions",
-                Some(json!({ "permissions": permissions })),
+                Some(super::private_context::with_context(
+                    &self.client,
+                    json!({ "permissions": permissions }),
+                )),
                 None,
             )
             .await?;
@@ -3904,6 +3930,7 @@ impl BrowserManager {
             }
             None => json!({ "behavior": "default", "eventsEnabled": true }),
         };
+        let params = super::private_context::with_context(&self.client, params);
         let _ = self
             .client
             .send_command("Browser.setDownloadBehavior", Some(params), None)
@@ -3915,11 +3942,14 @@ impl BrowserManager {
         self.client
             .send_command(
                 "Browser.setDownloadBehavior",
-                Some(json!({
-                    "behavior": "allowAndName",
-                    "downloadPath": download_path,
-                    "eventsEnabled": true,
-                })),
+                Some(super::private_context::with_context(
+                    &self.client,
+                    json!({
+                        "behavior": "allowAndName",
+                        "downloadPath": download_path,
+                        "eventsEnabled": true,
+                    }),
+                )),
                 Some(session_id),
             )
             .await?;
@@ -5936,6 +5966,10 @@ mod tests {
                                     "Target.getTargets" => json!({"targetInfos": []}),
                                     "Target.createTarget" => json!({"targetId": "page-1"}),
                                     "Target.attachToTarget" => json!({"sessionId": "session-1"}),
+                                    // Fork: a fresh profile's context (private_context.rs).
+                                    "Target.createBrowserContext" => {
+                                        json!({"browserContextId": "context-1"})
+                                    }
                                     "Runtime.evaluate" => {
                                         json!({"result": {"type": "number", "value": 1}})
                                     }

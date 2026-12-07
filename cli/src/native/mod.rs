@@ -39,6 +39,8 @@ pub mod network;
 pub mod lightpanda_tabs;
 // Fork: fallback hit test for Lightpanda ref clicks.
 pub mod page_hit_test;
+// Fork: off-the-record pages for Chrome on a fresh profile.
+pub mod private_context;
 // Fork: human-like input (--human-mode).
 pub mod human;
 // Fork: the Bright Data Browser API as a provider.
