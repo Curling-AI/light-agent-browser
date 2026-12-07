@@ -37463,7 +37463,12 @@ async fn e2e_hidden_tab_input_returns_promptly_without_warning() {
     let created = browser_client
         .send_command(
             "Target.createTarget",
-            Some(json!({ "url": "data:text/html,<p id='fg'>foreground tab</p>" })),
+            // Fork: in the session's window, its off-the-record context
+            // (private_context.rs); another context opens another window.
+            Some(crate::native::private_context::with_context(
+                &browser_client,
+                json!({ "url": "data:text/html,<p id='fg'>foreground tab</p>" }),
+            )),
             None,
         )
         .await

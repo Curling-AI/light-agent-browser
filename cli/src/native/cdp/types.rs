@@ -157,6 +157,9 @@ pub struct CreateTargetParams {
     pub background: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    /// Fork: the browser context the page opens in (`private_context.rs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_context_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -614,6 +617,7 @@ mod tests {
             url: "about:blank".to_string(),
             background: Some(true),
             hidden: Some(true),
+            ..Default::default()
         };
         assert_eq!(
             serde_json::to_string(&hidden).unwrap(),

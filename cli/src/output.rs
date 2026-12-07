@@ -2771,6 +2771,9 @@ are refused (code sealed_page) until the main frame navigates, screenshots draw 
 masked, and the value is replaced by [sealed] in every response, console message,
 request log and HAR, also URL- and JSON-encoded. The value stays in the daemon's
 memory until its tab closes. MCP has no sealed fill.
+Chrome without --profile opens its pages off the record, so it writes nothing a page
+sends to its temporary profile on disk. With --profile or --extension it writes form
+values to the profile, sealed or not, except forms with a password field.
 
 Global Options:
   --json               Output as JSON
@@ -5453,7 +5456,9 @@ Snapshot Options:
 Authentication:
   --profile <name|path>      Chrome profile name (e.g., Default) to reuse login state,
                              or a directory path for a persistent custom profile
-                             (or AGENT_BROWSER_PROFILE env)
+                             (or AGENT_BROWSER_PROFILE env). Without it, Chrome starts
+                             on an empty temporary profile and opens its pages off
+                             the record, writing no history, cache or form data
   --restore [name]           Auto-save/restore cookies and localStorage.
                              Without a name, uses --session as the restore key
                              (or AGENT_BROWSER_RESTORE env). Session and restore names

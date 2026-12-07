@@ -516,7 +516,7 @@ The value is read from stdin, never from the arguments, and one trailing line br
   </tbody>
 </table>
 
-On Lightpanda, which lays pages out without painting them, a field counts as covered only when an element other than a label sits at its center.
+On Lightpanda, which lays pages out without painting them and gives an input no width, the label or button that follows a field in a line starts on top of it. So a field counts as covered there only when the element at its center sits in an overlay: it or one of its own ancestors has `position: absolute` or `fixed` and takes pointer events, and it is not the field's own label. Lightpanda misses an overlay its layout does not place over the field, such as a `height: 100%` dialog it lays out 20 pixels tall.
 
 After the fill, the field is sealed:
 
@@ -527,6 +527,8 @@ After the fill, the field is sealed:
 - Every response, console message, request log, and HAR has the value replaced by `[sealed]`, also URL-encoded, form-encoded, and JSON-escaped. A page that echoes the value after the form posts shows `[sealed]` too. Values shorter than four characters are not searched for.
 
 The daemon keeps the value only in memory, until its tab closes. The MCP server has no sealed fill, because the value must come from a trusted caller, never from a model's tool arguments. A script or CDP client that talks to the browser without going through the daemon is not stopped by the seal.
+
+Chrome writes what a form sends into its profile: the body of a POST into its session file, the fields into its autofill database, a GET form's URL into its history, and the pages it receives into its cache. It leaves out forms with a password field. Without `--profile`, agent-browser opens Chrome's pages in an off-the-record browser context, so none of that reaches the temporary profile on disk. With `--profile` or `--extension`, Chrome keeps its default context and writes form values to that profile, sealed or not.
 
 `get value` on any password field, sealed or not, returns `********`.
 

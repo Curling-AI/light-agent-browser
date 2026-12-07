@@ -31,6 +31,9 @@ pub struct ChromeProcess {
     /// Fork: per-target `Emulation.setUserAgentOverride` parameters that keep
     /// the client hints of a coherent Chrome (`coherent.rs`).
     pub user_agent_override: Option<serde_json::Value>,
+    /// Fork: Chrome runs on an empty profile created for this launch, without
+    /// extensions, so its pages open off the record (`private_context.rs`).
+    pub fresh_profile: bool,
 }
 
 struct PreparedNssHomeInner {
@@ -139,6 +142,7 @@ impl ChromeProcess {
             temp_nss_home: None,
             launch_args: Vec::new(),
             user_agent_override: None,
+            fresh_profile: false,
             #[cfg(target_os = "linux")]
             xvfb: None,
         }
@@ -156,6 +160,7 @@ impl ChromeProcess {
             pgid,
             launch_args: Vec::new(),
             user_agent_override: None,
+            fresh_profile: false,
             #[cfg(target_os = "linux")]
             xvfb: None,
         }
@@ -1112,6 +1117,13 @@ fn try_launch_chrome_with_seed(
     if temp_user_data_dir.is_some() && !args_override_user_data_dir(&options.args) {
         prepare_profile_preferences(&user_data_dir, &args);
     }
+    // Fork: pages of an empty profile open off the record (private_context.rs).
+    let fresh_profile = temp_user_data_dir.is_some()
+        && !args_override_user_data_dir(&options.args)
+        && options
+            .extensions
+            .as_ref()
+            .is_none_or(|exts| exts.is_empty());
 
     // Mitigate stale DevToolsActivePort risk (e.g., previous crash left it behind).
     // Puppeteer does similar cleanup before spawning.
@@ -1244,6 +1256,7 @@ fn try_launch_chrome_with_seed(
         #[cfg(target_os = "linux")]
         xvfb,
         user_agent_override: None,
+        fresh_profile,
     })
 }
 
@@ -3501,6 +3514,7 @@ exec sleep 60
                 #[cfg(target_os = "linux")]
                 xvfb: None,
                 user_agent_override: None,
+                fresh_profile: false,
             };
             // _process dropped here
         }

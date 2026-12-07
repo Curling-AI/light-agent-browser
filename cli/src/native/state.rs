@@ -238,6 +238,8 @@ async fn create_scratch_target(client: &CdpClient) -> Result<CreateTargetResult,
                 url: "about:blank".to_string(),
                 background,
                 hidden,
+                // Fork: storage of the session's context (private_context.rs).
+                browser_context_id: client.page_context(),
             }
         });
     for params in [&hidden, &background_only] {

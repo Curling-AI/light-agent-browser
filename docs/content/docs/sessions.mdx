@@ -39,6 +39,8 @@ Each session has its own:
 - Navigation history
 - Authentication state
 
+Without `--profile`, Chrome starts on an empty temporary profile that is deleted when the browser closes, and agent-browser opens its pages in an off-the-record browser context. Chrome keeps the session's history, cache, cookies, and form data in memory and writes none of them to the profile. With `--profile` or `--extension`, Chrome uses its default context and writes to the profile as usual.
+
 ## Changing settings on a running session
 
 Each command carries the settings you set for it, whether from a flag, an environment variable, or the config file. The daemon compares them with what the session is running and acts on the difference:
@@ -74,6 +76,8 @@ agent-browser --profile ./b get url
 ## Tab pinning in a shared browser
 
 Full isolation applies when each session launches its own browser. When sessions instead share one Chrome over `--cdp`, only the tab selection separates them. Each session remembers which tab it is bound to (by CDP target id, persisted across daemon restarts), so a restarted daemon reattaches to the session's own tab instead of adopting the most recently active one.
+
+A session that attaches to a Chrome on the same machine whose pages all sit in one off-the-record context, as in a Chrome another agent-browser session launched without `--profile`, opens its own pages in that context too, so the sessions keep sharing cookies and storage.
 
 Add `--pin-tab` (or set `AGENT_BROWSER_PIN_TAB=1`) to make the binding strict:
 

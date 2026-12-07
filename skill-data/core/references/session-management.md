@@ -52,6 +52,8 @@ Each session has independent:
 - Browsing history
 - Open tabs
 
+Without `--profile`, Chrome starts on an empty temporary profile, deleted when the browser closes, and its pages open in an off-the-record browser context: history, cache, cookies and form data stay in memory and none of them is written to the profile. With `--profile` or `--extension`, Chrome uses its default context and writes to the profile as usual.
+
 ## Attaching to a Running Firefox
 
 Firefox attaches over WebDriver BiDi with `connect <port|url>` or `--cdp <port|url>`, for example `agent-browser connect 9222`. Start Firefox 150 or newer with `--remote-debugging-port 9222 --start-debugger-server 6000 -profile <dir>` and the DevTools prefs listed in [commands.md](commands.md). A `ws://` or `wss://` URL whose path is `/session` is treated as Firefox, and `?devtools=<port>` overrides the DevTools port, which defaults to 6000.
@@ -60,7 +62,7 @@ The attached browser is externally owned, so `close` ends the BiDi session and l
 
 ## Tab Pinning in a Shared Browser
 
-Full isolation applies when each session launches its own browser. When sessions instead share one Chrome over `--cdp <port>`, cookies and storage are shared, and only the tab selection separates the sessions. Add `--pin-tab` so each session sticks to its own tab. The pin and its `tab_gone` guarantee are CDP-only; Firefox attach rejects `--pin-tab`:
+Full isolation applies when each session launches its own browser. When sessions instead share one Chrome over `--cdp <port>`, cookies and storage are shared, and only the tab selection separates the sessions. A session attaching to a local Chrome whose pages all sit in one off-the-record context (a Chrome another session launched without `--profile`) opens its pages in that context too. Add `--pin-tab` so each session sticks to its own tab. The pin and its `tab_gone` guarantee are CDP-only; Firefox attach rejects `--pin-tab`:
 
 ```bash
 agent-browser --session agent1 --cdp 9222 --pin-tab open https://site-a.com
