@@ -4053,6 +4053,7 @@ Usage: agent-browser eval [options] <script>
 Executes JavaScript code in the browser context and returns the result.
 After `frame <sel>`, the script runs in the selected iframe instead of the main frame.
 For a top-level Chrome result JSON cannot represent, plain output prints its JavaScript token and JSON output includes data.unserializable.
+A script that runs for more than 20 seconds is stopped and returns an error; use `wait` to wait for an element or text.
 
 Options:
   -b, --base64         Decode script from base64 (avoids shell escaping issues)
@@ -6384,7 +6385,7 @@ Environment:
   AGENT_BROWSER_SMOOTH_SCROLLING  Keep smooth scrolling so scroll and scrollintoview animate (default: false; applies in place on an attached browser)
   AGENT_BROWSER_COLOR_SCHEME     Color scheme preference (dark, light, no-preference)
   AGENT_BROWSER_DOWNLOAD_PATH    Default download directory for browser downloads
-  AGENT_BROWSER_DEFAULT_TIMEOUT  Default action timeout in ms (default: 25000)
+  AGENT_BROWSER_DEFAULT_TIMEOUT  Default action timeout in ms, also a navigation's whole budget (default: 25000)
   AGENT_BROWSER_SESSION_NAME     Legacy auto-save/load state persistence name
   AGENT_BROWSER_STATE_EXPIRE_DAYS Auto-delete saved states older than N days (default: 30)
   AGENT_BROWSER_ENCRYPTION_KEY   64-char hex key for AES-256-GCM session encryption

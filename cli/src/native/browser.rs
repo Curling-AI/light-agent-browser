@@ -2187,7 +2187,11 @@ impl BrowserManager {
         .await
         {
             Ok(result) => result?,
-            Err(_) => return Err(navigation_timeout_error(timeout)),
+            Err(_) => {
+                // Fork: the tab stops loading too (deadlines.rs).
+                super::deadlines::stop_loading(&self.client, &session_id).await;
+                return Err(navigation_timeout_error(timeout));
+            }
         };
 
         if let Some(ref error_text) = nav_result.error_text {
@@ -2353,10 +2357,14 @@ impl BrowserManager {
         if let Some(id) = context_id {
             params["contextId"] = json!(id);
         }
+        // Fork: V8 stops a script that runs past the limit (deadlines.rs).
+        params["timeout"] = json!(super::deadlines::EVAL_RUN_LIMIT_MS);
+        let started = Instant::now();
         let result: EvaluateResult = self
             .client
             .send_command_typed("Runtime.evaluate", &params, Some(session_id))
-            .await?;
+            .await
+            .map_err(|error| super::deadlines::eval_error(error, started.elapsed()))?;
 
         if let Some(ref details) = result.exception_details {
             let msg = details
