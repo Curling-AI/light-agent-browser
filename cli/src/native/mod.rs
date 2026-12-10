@@ -54,9 +54,13 @@ pub mod page_hit_test;
 pub mod private_context;
 // Fork: human-like input (--human-mode).
 pub mod human;
+// Fork: commands that finish before the CLI stops waiting.
+pub mod deadlines;
 // Fork: the Bright Data Browser API as a provider.
 pub mod brightdata;
 // Fork: sealed fields (fill --sealed).
+#[cfg(test)]
+mod deadlines_e2e_tests;
 #[allow(dead_code)]
 pub mod pointer;
 #[allow(dead_code)]

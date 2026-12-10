@@ -250,7 +250,7 @@ For selector waits, `--state` accepts `visible`, `hidden`, `attached`, or `detac
 
 After a page-changing action, prefer the selector, text, URL, or JavaScript condition that represents the result you need. Use a lifecycle wait when the lifecycle event is the milestone. `networkidle` is also supported, but use it only for pages known to become quiet because SSE, WebSockets, polling, and long-polling can keep it from resolving. `networkidle` is not supported on WebDriver Classic.
 
-A load-state wait runs for its whole timeout budget, taken from `--timeout` or `AGENT_BROWSER_DEFAULT_TIMEOUT`, and returns an error when it expires.
+A load-state wait runs for its whole timeout budget, taken from `--timeout` or `AGENT_BROWSER_DEFAULT_TIMEOUT`, and returns an error when it expires. A navigation (`open` and its aliases) and the load it waits for share that same budget. When the site has not answered by then, the command returns `Timed out after <ms>ms waiting for the page to start navigating`, the tab stops loading, and the next command runs at once. An `eval` script that runs for more than 20 seconds is stopped and returns an error, so the page stays usable; wait for an element or text with `wait` instead of looping inside `eval`.
 
 ## Mouse Control
 
