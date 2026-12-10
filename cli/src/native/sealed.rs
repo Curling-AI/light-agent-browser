@@ -498,7 +498,7 @@ async fn inspect(state: &DaemonState, selector: &str) -> Result<(Field, String, 
 /// Whether the session runs a backend with sealed fields: Chrome or Lightpanda
 /// over CDP.
 fn supports_seals(state: &DaemonState) -> bool {
-    state.browser.is_some() && state.firefox.is_none()
+    state.browser.is_some() && state.protocol() == Some(super::command_spec::Protocol::Cdp)
 }
 
 /// `get origin <selector>`: the origin of the field's frame and whether it is
