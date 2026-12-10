@@ -1,8 +1,36 @@
 # light-agent-browser
 
-## 0.44.2
+## 0.45.0
 
 <!-- release:start -->
+### Bug Fixes
+
+- **A navigation that runs out of time stops loading** - Against a site that accepts the connection and never answers, a navigation now ends when its deadline runs out, and the tab stops loading instead of loading behind the next command, so the session's next command runs at once (#50)
+- **Eval scripts stop after 20 seconds** - `eval` passes V8 a 20-second run limit, which Chrome and Lightpanda both honor. A script stuck in a loop now returns an error that says it was stopped, and the page stays usable for the next command, instead of holding the session past the CLI's 30-second wait. Use `wait` to wait for an element or text (#50)
+
+### Improvements
+
+- **Upstream sync** - Merged upstream agent-browser's `main` at fd77245d with a merge commit (#51). Highlights:
+  - an opt-in `--observe` flag that returns a delta snapshot after page-changing commands and waits, with the network and page errors they caused, and an `observe` parameter on the MCP tools (#2886, #2927, #2928, #2934);
+  - snapshot deltas that render as readable diffs (#2929);
+  - `--capabilities` and protocol-agnostic provider plugins (#2877);
+  - an opt-in concurrent session limit (#2898);
+  - machine-readable codes for engine and driver failures (#2921);
+  - a cold Chrome start that no longer wedges the daemon, and one deadline for a navigation and its load (#2911);
+  - snapshots scoped to an open modal dialog (#2894, #2910);
+  - failed requests recorded in `network requests` and HAR (#2914);
+  - remote CDP WebSockets tunneled through the environment proxy (#2895);
+  - the documented action policy categories enforced across the CLI, daemon, and `--confirm-actions` (#2896);
+  - Firefox now runs over WebDriver BiDi only, as upstream removed the Firefox RDP backend (#2873).
+- **Captcha solve under action policies** - `captcha solve` is a named-only action: a policy that denies by default blocks it until the policy names it (#51)
+
+### Contributors
+
+- @m4n3z40
+<!-- release:end -->
+
+## 0.44.2
+
 ### Bug Fixes
 
 - **Sealed values stay out of Chrome's profile** - Chrome writes what a form without a password field sends into its profile: the POST body into its session file, the fields into its autofill database, a GET form's URL into its history, and the pages into its cache. Without `--profile`, agent-browser now opens Chrome's pages in an off-the-record browser context, so none of that reaches the temporary profile on disk, including a value `fill --sealed` keeps out of every response. New tabs, popups, the `state save` scratch page, downloads, and permission grants use the same context, and a session that attaches over `--cdp` to such a local browser opens its pages there too. With `--profile` or `--extension`, Chrome keeps its default context and writes to the profile as before (#48)
@@ -11,7 +39,6 @@
 ### Contributors
 
 - @m4n3z40
-<!-- release:end -->
 
 ## 0.44.1
 
