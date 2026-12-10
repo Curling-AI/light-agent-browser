@@ -63,7 +63,9 @@ impl ChromeRenderer {
             webmcp: false,
             ..LaunchOptions::default()
         };
-        let process = tokio::task::spawn_blocking(move || launch_chrome(&options))
+        let deadline =
+            std::time::Instant::now() + crate::native::cdp::chrome::CHROME_STARTUP_BUDGET;
+        let process = tokio::task::spawn_blocking(move || launch_chrome(&options, deadline))
             .await
             .map_err(|e| format!("Renderer Chrome launch task failed: {}", e))?
             .map_err(|e| format!("Failed to launch Chrome for screenshot rendering: {}", e))?;

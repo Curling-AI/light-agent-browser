@@ -6,6 +6,7 @@ pub mod discovery;
 mod error_compat;
 pub mod lightpanda;
 pub mod obscura;
+pub(crate) mod proxy;
 pub mod types;
 #[cfg(windows)]
 pub(crate) mod windows_process;
