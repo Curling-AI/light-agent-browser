@@ -7,7 +7,7 @@
     "bench": "tsx bench.ts"
   },
   "dependencies": {
-    "@vercel/sandbox": "^1.8.0",
+    "@vercel/sandbox": "^2.9.2",
     "tsx": "^4.19.0"
   }
 }

@@ -831,8 +831,9 @@ async function main() {
     runtime: "node22",
     networkPolicy: "allow-all" as const,
     resources: { vcpus: config.vcpus },
+    persistent: false,
   });
-  console.log(`Sandbox: ${sandbox.sandboxId}`);
+  console.log(`Sandbox: ${sandbox.name}`);
 
   try {
     await installChromiumDeps(sandbox);
