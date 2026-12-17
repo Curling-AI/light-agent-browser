@@ -11,7 +11,6 @@ overrides:
   minimatch: 11.0.10
   undici@8: 8.12.2
   zod: 4.6.6
-  cross-spawn: 7.1.2
 
 patchedDependencies:
   '@vercel/geistdocs@2.7.5': 08a2bdc3eca6a76d45ef88b454c947fec6f80aaa63ad4fc02f9552e660ec7f7a
