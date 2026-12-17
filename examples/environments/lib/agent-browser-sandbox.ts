@@ -128,6 +128,7 @@ async function createSandbox(
           ...credentials,
           source: { type: "snapshot", snapshotId: SNAPSHOT_ID },
           timeout: 120_000,
+          persistent: false,
         });
       }
 
@@ -135,6 +136,7 @@ async function createSandbox(
         ...credentials,
         runtime: "node24",
         timeout: 120_000,
+        persistent: false,
       });
       await bootstrapSandbox(sb, onStep);
       return sb;
@@ -306,6 +308,7 @@ export async function createSnapshot(): Promise<string> {
     ...getSandboxCredentials(),
     runtime: "node24",
     timeout: 300_000,
+    persistent: false,
   });
 
   await bootstrapSandbox(sandbox);
