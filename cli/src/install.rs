@@ -1368,4 +1368,47 @@ mod tests {
         fs::write(&flat_bin, b"").unwrap();
         assert_eq!(linux_chrome_binary_in_dir(&flat), Some(flat_bin));
     }
+
+    #[test]
+    fn extract_zip_strips_top_level_dir_and_keeps_contents_and_executable_bit() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        writer
+            .add_directory("chrome-linux64/", options.unix_permissions(0o755))
+            .unwrap();
+        writer
+            .start_file("chrome-linux64/chrome", options.unix_permissions(0o755))
+            .unwrap();
+        writer.write_all(b"chrome binary").unwrap();
+        writer
+            .start_file(
+                "chrome-linux64/locales/en.pak",
+                options.unix_permissions(0o644),
+            )
+            .unwrap();
+        writer.write_all(b"locale data").unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("chrome");
+        extract_zip(bytes, &dest).unwrap();
+
+        let chrome = dest.join("chrome");
+        let locale = dest.join("locales").join("en.pak");
+        assert!(!dest.join("chrome-linux64").join("chrome").exists());
+        assert_eq!(fs::read(&chrome).unwrap(), b"chrome binary");
+        assert_eq!(fs::read(&locale).unwrap(), b"locale data");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&chrome), 0o755);
+            assert_eq!(mode(&locale), 0o644);
+        }
+    }
 }
