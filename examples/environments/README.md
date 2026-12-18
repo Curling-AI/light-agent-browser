@@ -10,6 +10,8 @@ The UI streams progress via Server-Sent Events so you can see each step as it ru
 
 ## Getting started
 
+Use pnpm 11.1.3, the version pinned in `package.json`.
+
 ```bash
 cd examples/environments
 pnpm install

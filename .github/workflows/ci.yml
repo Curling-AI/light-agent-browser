@@ -201,6 +201,49 @@ jobs:
       - name: Test Eve package
         run: pnpm --filter @agent-browser/eve test
 
+  examples:
+    name: Examples
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install environments example
+        run: pnpm install --frozen-lockfile
+        working-directory: examples/environments
+
+      - name: Build environments example
+        run: pnpm build
+        working-directory: examples/environments
+
+      - name: Install eve example
+        run: pnpm install --frozen-lockfile
+        working-directory: examples/eve
+
+      - name: Build eve example
+        run: pnpm build
+        working-directory: examples/eve
+
+      - name: Install benchmarks
+        run: pnpm install --frozen-lockfile
+        working-directory: benchmarks
+
+      - name: Typecheck benchmarks
+        run: pnpm typecheck
+        working-directory: benchmarks
+
   rust-cross:
     name: Rust (${{ matrix.os }} - ${{ matrix.target }})
     if: github.event_name != 'pull_request'

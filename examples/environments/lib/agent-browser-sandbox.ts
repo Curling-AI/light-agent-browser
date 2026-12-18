@@ -102,17 +102,44 @@ async function bootstrapSandbox(
   sandbox: InstanceType<typeof Sandbox>,
   onStep?: OnStep,
 ): Promise<void> {
-  await runStep("Installing system dependencies", async () => {
-    await sandbox.runCommand("sh", [
+  await exec(
+    sandbox,
+    "sh",
+    [
       "-c",
       `sudo dnf clean all 2>&1 && sudo dnf install -y --skip-broken ${CHROMIUM_SYSTEM_DEPS.join(" ")} 2>&1 && sudo ldconfig 2>&1`,
-    ]);
-  }, onStep);
+    ],
+    onStep,
+    "Installing system dependencies",
+  );
+  await exec(
+    sandbox,
+    "npm",
+    ["install", "-g", "agent-browser"],
+    onStep,
+    "Installing agent-browser",
+  );
+  await exec(
+    sandbox,
+    "npx",
+    ["agent-browser", "install"],
+    onStep,
+    "Installing Chromium",
+  );
+}
 
-  await runStep("Installing agent-browser", async () => {
-    await sandbox.runCommand("npm", ["install", "-g", "agent-browser"]);
-    await sandbox.runCommand("npx", ["agent-browser", "install"]);
-  }, onStep);
+async function stopOnError<T>(
+  sandbox: InstanceType<typeof Sandbox>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    await sandbox.stop().catch((stopErr) => {
+      console.error("Failed to stop sandbox:", stopErr);
+    });
+    throw err;
+  }
 }
 
 async function createSandbox(
@@ -128,6 +155,7 @@ async function createSandbox(
           ...credentials,
           source: { type: "snapshot", snapshotId: SNAPSHOT_ID },
           timeout: 120_000,
+          persistent: false,
         });
       }
 
@@ -135,8 +163,9 @@ async function createSandbox(
         ...credentials,
         runtime: "node24",
         timeout: 120_000,
+        persistent: false,
       });
-      await bootstrapSandbox(sb, onStep);
+      await stopOnError(sb, () => bootstrapSandbox(sb, onStep));
       return sb;
     },
     onStep,
@@ -306,12 +335,15 @@ export async function createSnapshot(): Promise<string> {
     ...getSandboxCredentials(),
     runtime: "node24",
     timeout: 300_000,
+    persistent: false,
   });
 
-  await bootstrapSandbox(sandbox);
+  return stopOnError(sandbox, async () => {
+    await bootstrapSandbox(sandbox);
 
-  const snapshot = await sandbox.snapshot();
-  return snapshot.snapshotId;
+    const snapshot = await sandbox.snapshot();
+    return snapshot.snapshotId;
+  });
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

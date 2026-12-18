@@ -28,7 +28,7 @@ System metrics collected while the daemon runs:
 
 ## Prerequisites
 
-- Node.js and pnpm
+- Node.js and pnpm 11.1.3, the version pinned in `package.json`
 - Vercel Sandbox credentials: token, team ID, and project ID
 
 ## Setup
