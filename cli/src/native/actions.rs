@@ -15693,7 +15693,16 @@ fn stream_file_path(session_id: &str) -> PathBuf {
     SessionFile::Stream.path(session_id)
 }
 
-fn write_stream_file(session_id: &str, port: u16) -> Result<(), String> {
+fn write_stream_file(session_id: &str, port: u16, token: &str) -> Result<(), String> {
+    // Fork: the token goes first, so a client that finds the port finds the token.
+    let token_path = SessionFile::StreamToken.path(session_id);
+    crate::native::stream::token::write_file(&token_path, token).map_err(|e| {
+        format!(
+            "Failed to write stream token '{}': {}",
+            token_path.display(),
+            e
+        )
+    })?;
     let path = stream_file_path(session_id);
     fs::write(&path, port.to_string()).map_err(|e| {
         format!(
@@ -15705,6 +15714,8 @@ fn write_stream_file(session_id: &str, port: u16) -> Result<(), String> {
 }
 
 fn remove_stream_file(session_id: &str) -> Result<(), String> {
+    // Fork: drop the token with the port; a missing token is not an error.
+    let _ = fs::remove_file(SessionFile::StreamToken.path(session_id));
     let path = stream_file_path(session_id);
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
@@ -15844,7 +15855,7 @@ async fn handle_stream_enable(cmd: &Value, state: &mut DaemonState) -> Result<Va
     )
     .await?;
     let port = server.port();
-    if let Err(err) = write_stream_file(&state.session_id, port) {
+    if let Err(err) = write_stream_file(&state.session_id, port, server.token()) {
         server.shutdown().await;
         return Err(err);
     }
@@ -26464,10 +26475,11 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        let (mut ws, _) =
-            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}", server.port()))
-                .await
-                .unwrap();
+        let (mut ws, _) = tokio_tungstenite::connect_async(
+            crate::native::stream::token::ws_request(server.port(), "", Some(server.token())),
+        )
+        .await
+        .unwrap();
         let server = Arc::new(server);
         state.stream_server = Some(Arc::clone(&server));
         let cmd = json!({
@@ -32470,7 +32482,14 @@ pub(crate) mod tests {
         let error = error.expect_err("restart should fail without ffmpeg");
         let active_after_failure = state.recording_state.active;
 
-        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+        let (mut ws, _) =
+            tokio_tungstenite::connect_async(crate::native::stream::token::ws_request(
+                port,
+                "",
+                Some(&crate::native::stream::token::token_written_for(
+                    port.into(),
+                )),
+            ))
             .await
             .expect("stream client should connect");
         let reported_recording = loop {
@@ -33554,6 +33573,17 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
             .stream_server
             .clone()
             .expect("stream server should be running");
+        let token_path = socket_dir.join("stream-runtime-session.stream-token");
+        assert_eq!(
+            fs::read_to_string(&token_path).expect("stream token file should exist"),
+            running_server.token()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&token_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "stream token file should be owner-only");
+        }
         for cmd in [json!({}), json!({ "port": 0 }), json!({ "port": port })] {
             let repeated = handle_stream_enable(&cmd, &mut state)
                 .await
@@ -33628,6 +33658,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
         assert!(
             !stream_path.exists(),
             "disabling runtime stream should remove the metadata file"
+        );
+        assert!(
+            !token_path.exists(),
+            "disabling runtime stream should remove the token file"
         );
         assert!(state.stream_server.is_none());
         assert!(state.stream_client.is_none());

@@ -23,7 +23,7 @@ agent-browser stream enable --port 9223  # Re-enable on a specific port
 agent-browser stream disable           # Stop streaming for the session
 ```
 
-`stream status` returns the enabled state, active port, browser connection state, and whether screencasting is active. `stream disable` tears the server down and removes the session's `.stream` metadata file.
+`stream status` returns the enabled state, active port, browser connection state, and whether screencasting is active. `stream disable` tears the server down and removes the session's `.stream` and `.stream-token` files.
 
 Use [Video Recording](/recording) when you need a saved WebM or MP4 artifact instead of a live WebSocket stream. Recording requires `ffmpeg` on `PATH`.
 
@@ -52,6 +52,17 @@ The lower-level `screencast_start` and `screencast_stop` commands still control 
 
 Connect to `ws://localhost:9223` to receive frames and send input.
 
+### Authentication
+
+Every connection to the stream port, WebSocket upgrade or HTTP request, must send `Authorization: Bearer <token>`. Without the header, or with a wrong token, the server answers 401 before any other check. Each time the stream server starts, the daemon generates a new 256-bit token and writes it to `<session>.stream-token` in the socket directory (`AGENT_BROWSER_SOCKET_DIR`, the runtime dir or `~/.agent-browser`), next to `<session>.stream`, which holds the port. On Unix the token file is readable only by its owner; on Windows it relies on the access rules of the socket directory. A client should read both files whenever it reconnects, because `stream enable` after `stream disable` brings a new port and a new token.
+
+```bash
+TOKEN=$(cat ~/.agent-browser/default.stream-token)
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9223/api/status
+```
+
+Browsers cannot add this header to a page load or a WebSocket, so open the preview UI through [`agent-browser dashboard`](/dashboard): its proxy reads the token and forwards it. The `Origin` and `Host` checks below still apply to a client that sends the right token. A custom viewer behind a reverse proxy works only when the proxy adds the header, and a client that sends no `Origin` still needs the token.
+
 Frame encoding is set per daemon with `AGENT_BROWSER_STREAM_QUALITY` (0 to 100), `AGENT_BROWSER_STREAM_MAX_WIDTH` and `AGENT_BROWSER_STREAM_MAX_HEIGHT`. The live stream requests jpeg. An explicit `screencast_start` reconfigures the same underlying screencast, so a client can see the format change mid-stream. Width and height cap the frame and default to the session viewport. On a busy page at 1280x720, quality 80 costs about 54 KB per frame, quality 20 about 25 KB, and quality 20 at 640x360 about 9 KB.
 
 Browser clients are checked by the `Origin` and `Host` headers of the upgrade. The `Origin` must have the same host and port as the `Host` the client connected to, and that host must be `localhost`, `127.0.0.1` or `[::1]` (the server itself listens on 127.0.0.1). A page on another port, a `file://` page (browsers send `Origin: null`) and any other origin get a 403 on the upgrade. A custom viewer works when its page and the WebSocket share one authority, for example behind a reverse proxy that forwards the original `Host`; a proxy that rewrites `Host` to the stream address fails the check. Clients that send no `Origin` header, such as a server-side WebSocket client, are not restricted.
@@ -65,6 +76,8 @@ The same port serves the session preview UI and a JSON API under `/api/` (`tabs`
 - Requests marked `Sec-Fetch-Site: cross-site` or `same-site` are refused.
 
 Anything else gets a 403 with no CORS headers, so a page on another origin cannot read these routes or call them. A custom tool that posts to `/api/command`, `/api/chat` or `/api/sessions` must send `Origin: http://127.0.0.1:<port>` (or the `localhost` form) with its `Host` header.
+
+To turn off `/api/command`, set `AGENT_BROWSER_STREAM_DISABLE_COMMAND=1` (or `true`, `yes`, `on`) in the daemon's environment. The route then answers 404 even to a request with the right token and a same-origin `Origin`. The other routes, including `/api/chat` and `POST /api/sessions`, stay available behind the token. The daemon reads the variable when the stream server starts, at daemon startup and on `stream enable`.
 
 ### Frame messages
 

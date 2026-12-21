@@ -814,6 +814,7 @@ BROWSER_USE_PROFILE_ID="profile-uuid"        # Optional Browser Use profile UUID
 BROWSER_USE_PROXY_COUNTRY="de"               # Managed proxy country; none/direct disables proxy
 BROWSER_USE_ENABLE_RECORDING="true"          # Record the Browser Use Cloud session
 AGENT_BROWSER_STREAM_PORT="9223"             # Override WebSocket streaming port (default: OS-assigned)
+AGENT_BROWSER_STREAM_DISABLE_COMMAND="1"     # Turn off /api/command on the stream port (404 even with the stream token)
 AGENT_BROWSER_DASHBOARD_ALLOWED_ORIGINS="https://dashboard.example.com" # Trusted HTTPS reverse-proxied dashboard origins
 AGENT_BROWSER_CONFIG="./agent-browser.json"  # Custom config file
 AGENT_BROWSER_CDP="9222"                     # Connect daemon to CDP port or WebSocket URL

@@ -39,9 +39,16 @@ Read the port from `stream status --json` rather than assuming one; the OS-assig
 
 ## Connecting
 
+Every connection to the port, WebSocket or HTTP, must send `Authorization: Bearer <token>`, or it gets a 401. The token is in `<session>.stream-token` in the socket directory, next to `<session>.stream` (the port), owner-only on Unix, and changes every time the stream server starts; `stream disable` removes both files. Browsers cannot send the header, so open the preview UI through `agent-browser dashboard`, whose proxy adds it. The `Origin` rules below apply on top of the token: a custom viewer's reverse proxy must add the header, and a client that sends no `Origin` still needs the token.
+
+```bash
+TOKEN=$(cat ~/.agent-browser/default.stream-token)
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:<port>/api/status
+```
+
 Connect a WebSocket client to `ws://127.0.0.1:<port>`. Frame delivery starts automatically once a client attaches, so there is no subscribe message. Browser clients are checked by the `Origin` and `Host` of the upgrade: the `Origin` host and port must equal the `Host` the client connected to, on `localhost`, `127.0.0.1` or `[::1]` (the server itself listens on 127.0.0.1). A page on another port, a `file://` page (`Origin: null`) and any other origin get a 403. A custom viewer works when its page and the WebSocket share one authority (a reverse proxy that forwards the original `Host`); a proxy that rewrites `Host` fails. Clients that send no `Origin`, such as a server-side WebSocket client, are not restricted.
 
-The same port serves the preview UI and `/api/` JSON routes (`tabs`, `status`, `sessions`, `models`, `chat`, `command`). They are same-origin only: a `GET` may omit `Origin` and `Referer` when `Host` is loopback, while every `POST` needs a loopback-matching `Origin` or `Referer`. Anything else gets a 403 with no CORS headers.
+The same port serves the preview UI and `/api/` JSON routes (`tabs`, `status`, `sessions`, `models`, `chat`, `command`). They are same-origin only: a `GET` may omit `Origin` and `Referer` when `Host` is loopback, while every `POST` needs a loopback-matching `Origin` or `Referer`. Anything else gets a 403 with no CORS headers. `AGENT_BROWSER_STREAM_DISABLE_COMMAND=1` in the daemon's environment turns off `/api/command` (404 even with the token); the other routes stay behind the token.
 
 ## Messages from the server
 

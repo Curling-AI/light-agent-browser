@@ -274,6 +274,7 @@ pub(super) async fn accept_loop(
     recording: Arc<Mutex<bool>>,
     mut shutdown_rx: watch::Receiver<bool>,
     session_name: String,
+    auth: Arc<super::token::StreamAuth>,
 ) {
     let session_name: Arc<str> = Arc::from(session_name);
     // Invariant: every per-connection task is owned here, never detached, so
@@ -311,6 +312,7 @@ pub(super) async fn accept_loop(
                 let rec = recording.clone();
                 let shutdown_rx = shutdown_rx.clone();
                 let sn = session_name.clone();
+                let auth = auth.clone();
 
                 connections.spawn(async move {
                     handle_connection(
@@ -333,6 +335,7 @@ pub(super) async fn accept_loop(
                         rec,
                         shutdown_rx,
                         sn,
+                        &auth,
                     )
                     .await;
                 });
@@ -375,6 +378,7 @@ async fn handle_connection(
     recording: Arc<Mutex<bool>>,
     shutdown_rx: watch::Receiver<bool>,
     session_name: Arc<str>,
+    auth: &super::token::StreamAuth,
 ) {
     let mut buf = [0u8; 4096];
     let n = match stream.peek(&mut buf).await {
@@ -382,6 +386,10 @@ async fn handle_connection(
         Err(_) => return,
     };
     let request = String::from_utf8_lossy(&buf[..n]);
+    if let Some(status) = auth.refusal(&request) {
+        super::token::refuse(stream, n, status).await;
+        return;
+    }
 
     if is_websocket_upgrade(&request) {
         let frame_rx = frame_tx.subscribe();

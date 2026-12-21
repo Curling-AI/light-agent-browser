@@ -605,10 +605,11 @@ mod tests {
         }
 
         state.update_stream_client().await;
-        let (mut ws, _) =
-            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}", server.port()))
-                .await
-                .unwrap();
+        let (mut ws, _) = tokio_tungstenite::connect_async(
+            crate::native::stream::token::ws_request(server.port(), "", Some(server.token())),
+        )
+        .await
+        .unwrap();
         let initial = next_tabs(&mut ws, |tabs| tabs[0]["tabId"] == "t1").await;
         assert_eq!(initial[0]["active"], true);
 

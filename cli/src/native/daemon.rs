@@ -212,7 +212,17 @@ pub async fn run_daemon(session: &str) {
     {
         Ok((stream_server, client_slot)) => {
             stream_client = Some(client_slot.clone());
-            if let Err(e) = fs::write(&stream_path, stream_server.port().to_string()) {
+            // Fork: the token goes first, so a client that finds the port finds the token.
+            let token_path = SessionFile::StreamToken.path_in(&socket_dir, session);
+            if let Err(e) =
+                crate::native::stream::token::write_file(&token_path, stream_server.token())
+            {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Failed to write .stream-token file: {}",
+                    e
+                );
+            } else if let Err(e) = fs::write(&stream_path, stream_server.port().to_string()) {
                 let _ = writeln!(std::io::stderr(), "Failed to write .stream file: {}", e);
             }
             stream_server_instance = Some(Arc::new(stream_server));

@@ -5344,6 +5344,13 @@ available localhost port automatically and reports it back.
 
 Notes:
   - 'stream enable' creates the WebSocket server.
+  - Every connection to the stream port, WebSocket or HTTP, must send
+    Authorization: Bearer <token>, or it gets 401. The token is in
+    <socket dir>/<session>.stream-token, next to <session>.stream, readable
+    only by the owner. 'stream disable' removes both files. Open the
+    preview UI through 'agent-browser dashboard'.
+  - Set AGENT_BROWSER_STREAM_DISABLE_COMMAND=1 to turn off /api/command
+    on the stream port (404).
   - WebSocket clients trigger frame streaming automatically.
   - On Chrome, URL messages follow full-document, History API, and fragment
     navigation in the active tab's main frame. Child-frame and background-tab
@@ -6393,6 +6400,8 @@ Environment:
   AGENT_BROWSER_STREAM_QUALITY   JPEG quality 0-100 (default: 80)
   AGENT_BROWSER_STREAM_MAX_WIDTH  Cap frame width in pixels (default: the viewport)
   AGENT_BROWSER_STREAM_MAX_HEIGHT Cap frame height in pixels (default: the viewport)
+  AGENT_BROWSER_STREAM_DISABLE_COMMAND
+                                 Turn off /api/command on the stream port (1, true, yes, on)
   AGENT_BROWSER_DASHBOARD_ALLOWED_ORIGINS
                                  Comma-separated exact HTTPS origins allowed for a reverse-proxied dashboard
   AGENT_BROWSER_IDLE_TIMEOUT_MS  Auto-shutdown daemon after N ms of inactivity (default: 3600000 = 1h; 0 disables)
