@@ -15693,26 +15693,6 @@ fn stream_file_path(session_id: &str) -> PathBuf {
     SessionFile::Stream.path(session_id)
 }
 
-fn write_stream_file(session_id: &str, port: u16, token: &str) -> Result<(), String> {
-    // Fork: the token goes first, so a client that finds the port finds the token.
-    let token_path = SessionFile::StreamToken.path(session_id);
-    crate::native::stream::token::write_file(&token_path, token).map_err(|e| {
-        format!(
-            "Failed to write stream token '{}': {}",
-            token_path.display(),
-            e
-        )
-    })?;
-    let path = stream_file_path(session_id);
-    fs::write(&path, port.to_string()).map_err(|e| {
-        format!(
-            "Failed to write stream metadata '{}': {}",
-            path.display(),
-            e
-        )
-    })
-}
-
 fn remove_stream_file(session_id: &str) -> Result<(), String> {
     // Fork: drop the token with the port; a missing token is not an error.
     let _ = fs::remove_file(SessionFile::StreamToken.path(session_id));
@@ -15854,11 +15834,13 @@ async fn handle_stream_enable(cmd: &Value, state: &mut DaemonState) -> Result<Va
         state.idle_activity.clone(),
     )
     .await?;
-    let port = server.port();
-    if let Err(err) = write_stream_file(&state.session_id, port, server.token()) {
-        server.shutdown().await;
-        return Err(err);
-    }
+    // Fork: writes the token, then the port; shuts the server down on failure.
+    crate::native::stream::token::write_discovery_files(
+        &crate::connection::get_socket_dir(),
+        &state.session_id,
+        &server,
+    )
+    .await?;
 
     state.stream_client = Some(client_slot);
     state.stream_server = Some(Arc::new(server));
@@ -33730,6 +33712,39 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
         assert!(
             state.screencasting,
             "stream disable should not clear an independently managed screencast state"
+        );
+
+        let _ = fs::remove_dir_all(&socket_dir);
+    }
+
+    #[tokio::test]
+    async fn test_stream_enable_publishes_nothing_when_stream_file_cannot_be_written() {
+        let guard = EnvGuard::new(&["AGENT_BROWSER_SOCKET_DIR", "AGENT_BROWSER_SESSION"]);
+        let socket_dir = unique_socket_dir("stream-enable-write-fails");
+        fs::create_dir_all(&socket_dir).expect("socket dir should be created");
+        guard.set(
+            "AGENT_BROWSER_SOCKET_DIR",
+            socket_dir.to_str().expect("socket dir should be utf-8"),
+        );
+        guard.set("AGENT_BROWSER_SESSION", "stream-enable-write-fails-session");
+        fs::create_dir(socket_dir.join("stream-enable-write-fails-session.stream"))
+            .expect("directory should force the .stream write to fail");
+
+        let mut state = DaemonState::new();
+        let err = handle_stream_enable(&json!({ "port": 0 }), &mut state)
+            .await
+            .expect_err("stream enable should surface the .stream write failure");
+        assert!(
+            err.contains("Failed to write stream metadata"),
+            "got: {err}"
+        );
+        assert!(state.stream_server.is_none());
+        assert!(state.stream_client.is_none());
+        assert!(
+            !socket_dir
+                .join("stream-enable-write-fails-session.stream-token")
+                .exists(),
+            "a failed enable should not leave a token file"
         );
 
         let _ = fs::remove_dir_all(&socket_dir);

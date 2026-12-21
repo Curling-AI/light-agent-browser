@@ -102,6 +102,41 @@ pub(crate) fn write_file(path: &Path, token: &str) -> std::io::Result<()> {
     options.open(path)?.write_all(token.as_bytes())
 }
 
+/// Writes the session's token, then its port, so a client that finds the port
+/// finds the token. On failure it removes the token and shuts `server` down, so
+/// no file or handle advertises a server nobody can authenticate to.
+pub(crate) async fn write_discovery_files(
+    dir: &Path,
+    session: &str,
+    server: &StreamServer,
+) -> Result<(), String> {
+    let token_path = SessionFile::StreamToken.path_in(dir, session);
+    let port_path = SessionFile::Stream.path_in(dir, session);
+    let written = write_file(&token_path, server.token())
+        .map_err(|e| {
+            format!(
+                "Failed to write stream token '{}': {e}",
+                token_path.display()
+            )
+        })
+        .and_then(|()| {
+            fs::write(&port_path, server.port().to_string()).map_err(|e| {
+                // Drop any port file this write failed to replace; a directory
+                // in its place makes the removal fail, which is fine.
+                let _ = fs::remove_file(&port_path);
+                format!(
+                    "Failed to write stream metadata '{}': {e}",
+                    port_path.display()
+                )
+            })
+        });
+    if written.is_err() {
+        let _ = fs::remove_file(&token_path);
+        server.shutdown().await;
+    }
+    written
+}
+
 /// WebSocket request to the stream server on `port`, with the token when given.
 pub(crate) fn ws_request(port: u16, path: &str, token: Option<&str>) -> Request {
     let mut request = format!("ws://127.0.0.1:{port}{path}")
@@ -242,6 +277,48 @@ mod tests {
         .await
         .expect("server start");
         server
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn discovery_files_are_written_token_first_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = start("token-files").await;
+        write_discovery_files(dir.path(), "ok", &server)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("ok.stream-token")).unwrap(),
+            server.token()
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("ok.stream")).unwrap(),
+            server.port().to_string()
+        );
+        server.shutdown().await;
+
+        // A directory where a file goes makes that write fail.
+        for blocked in ["bad.stream-token", "bad.stream"] {
+            let _ = fs::remove_dir(dir.path().join("bad.stream-token"));
+            let _ = fs::remove_dir(dir.path().join("bad.stream"));
+            fs::create_dir(dir.path().join(blocked)).unwrap();
+            let server = start("token-files-fail").await;
+            let port = server.port();
+            assert!(write_discovery_files(dir.path(), "bad", &server)
+                .await
+                .is_err());
+            assert!(
+                !dir.path().join("bad.stream-token").is_file(),
+                "{blocked}: no token file may outlive the failure"
+            );
+            assert!(
+                !dir.path().join("bad.stream").is_file(),
+                "{blocked}: no port file may be written"
+            );
+            assert!(
+                TcpStream::connect(("127.0.0.1", port)).await.is_err(),
+                "{blocked}: the server must be shut down"
+            );
+        }
     }
 
     async fn http(port: u16, method: &str, path: &str, headers: &str) -> String {
