@@ -50,6 +50,10 @@ pub(crate) mod page_commands;
 pub mod lightpanda_tabs;
 // Fork: fallback hit test for Lightpanda ref clicks.
 pub mod page_hit_test;
+// Fork: the click-point scroll keeps `block` on engines that ignore it.
+pub(crate) mod scroll_align;
+#[cfg(test)]
+mod scroll_align_e2e_tests;
 // Fork: off-the-record pages for Chrome on a fresh profile.
 pub mod private_context;
 // Fork: human-like input (--human-mode).
