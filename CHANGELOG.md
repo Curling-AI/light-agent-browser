@@ -1,8 +1,32 @@
 # light-agent-browser
 
-## 0.45.0
+## 0.45.1
 
 <!-- release:start -->
+### Bug Fixes
+
+- **Clicks below a fixed header on Lightpanda** - Lightpanda ignores the `block` option of `scrollIntoView` and puts every click target at the top of the viewport, under a fixed or sticky header, so the click was refused as covered even when the target was already visible. The click now restores the requested alignment: a visible target stays where it is, and one outside the viewport is centered. A modal over the target still refuses the click, and Chrome scrolls as before (#55)
+
+### Improvements
+
+- **Upstream sync** - Merged upstream agent-browser's `main` at 04a1760c, which includes its v0.45.1, with a merge commit (#56). Highlights:
+  - less latency on a warm browser and when the daemon starts (#3039);
+  - `--capture flow` starts in the running browser instead of relaunching it, and refuses while a HAR recording is active (#2945);
+  - safer flow runs: a cookie jar per run, parameters substituted by slot, ambiguous targets refused for writes, soft errors behind HTTP 200 detected, and `session_required` for a run without a login (#2937, #2938, #2939, #2940, #2941, #2969);
+  - a boolean flag set to `false`, such as `--debug false`, overrides the environment in the daemon (#2935);
+  - Chrome starts when agent-browser itself runs inside a macOS sandbox (#3037);
+  - trace and profiler stop keep their events on busy pages (#2954);
+  - downloads keep their filename across repeated events (#2952), and `chat` reads the whole piped prompt (#2949).
+- **Dependencies with known advisories updated** - `zip` 9, `rustls`, `rand`, `serde_json`, and `url` in the CLI, and the npm packages of the docs, dashboard, examples, and benchmarks (#53)
+
+### Contributors
+
+- @m4n3z40
+- @nickgs1337
+<!-- release:end -->
+
+## 0.45.0
+
 ### Bug Fixes
 
 - **A navigation that runs out of time stops loading** - Against a site that accepts the connection and never answers, a navigation now ends when its deadline runs out, and the tab stops loading instead of loading behind the next command, so the session's next command runs at once (#50)
@@ -27,7 +51,6 @@
 ### Contributors
 
 - @m4n3z40
-<!-- release:end -->
 
 ## 0.44.2
 
