@@ -1935,13 +1935,14 @@ const CLICK_POINT_BODY: &str = r#"
         }
         return m;
     };
-    const scrollInstant = (target, block) => {
+    // Fork: `keepBlockAlignment` (scroll_align.rs) restores `block` on engines that ignore it.
+    const scrollInstant = (target, block) => keepBlockAlignment(target, block, () => {
         try {
             call(target, 'scrollIntoView', { block: block, inline: block, behavior: 'instant' });
         } catch (e) {
             call(target, 'scrollIntoView', { block: block, inline: block });
         }
-    };
+    });
     let m = measure();
     if (m.box && m.inView && typeof get(el, 'scrollIntoView') === 'function') {
         scrollInstant(el, 'nearest');
@@ -1964,6 +1965,7 @@ fn click_point_js() -> String {
     [
         "(async (el, doc) => {\n",
         DOM_ACCESS_JS,
+        super::scroll_align::KEEP_BLOCK_ALIGNMENT_JS,
         CLICK_POINT_BODY,
         "\n})",
     ]
