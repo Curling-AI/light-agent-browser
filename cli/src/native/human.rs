@@ -422,6 +422,14 @@ pub async fn scroll(
                 &state.iframe_sessions,
             )
             .await?;
+            super::action_event::emit_point(
+                &client,
+                &page_session,
+                &session,
+                &state.iframe_sessions,
+                (x, y),
+            )
+            .await;
             (x, y, session, offset)
         }
         None => {
@@ -477,7 +485,10 @@ pub async fn scroll(
     Ok(json!({ "scrolled": true }))
 }
 
-async fn viewport_size(client: &CdpClient, session_id: &str) -> Result<(f64, f64), String> {
+pub(super) async fn viewport_size(
+    client: &CdpClient,
+    session_id: &str,
+) -> Result<(f64, f64), String> {
     let result = client
         .send_command(
             "Runtime.evaluate",

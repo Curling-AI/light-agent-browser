@@ -332,6 +332,9 @@ pub(crate) trait FormControl {
     async fn click_hidden_label(&mut self) -> Result<Option<(f64, f64)>, CallError> {
         Ok(None)
     }
+    /// Fork: tells the stream's viewers that text or a value is about to go
+    /// into the bound element (action_event.rs).
+    async fn announce(&mut self) {}
     /// Whether the last pointer press went through an associated label. Such a
     /// press is a real activation, so a page that cancels it must not get a
     /// second, DOM-level click.
@@ -765,6 +768,7 @@ async fn fill_steps(control: &mut impl FormControl, value: &str) -> Result<FormO
     precheck(control, "fill").await?;
     let before = probe_before(control).await?;
     if before.value_input {
+        control.announce().await;
         let set = match set_value_input(control, value).await {
             Ok(set) => set,
             Err(CallError::Failed(error)) if form_error_code(&error).is_some() => {
@@ -785,6 +789,7 @@ async fn fill_steps(control: &mut impl FormControl, value: &str) -> Result<FormO
     }
 
     focus_target(control, "filled", true).await?;
+    control.announce().await;
     clear_control(control, "filled").await?;
     if super::human::fill_types(value) {
         // Fork: human mode types the value key by key (human.rs).
@@ -840,6 +845,7 @@ async fn type_steps(
         "typed into"
     };
     focus_target(control, verb, clear || !keys_only).await?;
+    control.announce().await;
     if clear {
         clear_control(control, verb).await?;
     }

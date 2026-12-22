@@ -119,6 +119,43 @@ Connection and screencast status:
 }
 ```
 
+### Action messages
+
+On Chrome and Lightpanda, the server sends an `action` message just before the agent acts on the page, so a viewer can draw a cursor or highlight the target:
+
+```json
+{
+  "type": "action",
+  "kind": "click",
+  "box": { "x": 140, "y": 100, "width": 120, "height": 50 },
+  "timestamp": 1785038682238
+}
+```
+
+<table>
+  <thead>
+    <tr><th><code>kind</code></th><th>Commands</th><th><code>box</code></th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>click</code></td><td><code>click</code>, <code>dblclick</code>, <code>tap</code>, <code>check</code>, <code>uncheck</code>, <code>mouse down</code></td><td>The element, or the pressed point</td></tr>
+    <tr><td><code>type</code></td><td><code>fill</code>, <code>type</code>, <code>keyboard type</code>, <code>keyboard inserttext</code></td><td>The field, or the focused element</td></tr>
+    <tr><td><code>key</code></td><td><code>press</code>, <code>keydown</code></td><td>The focused element</td></tr>
+    <tr><td><code>scroll</code></td><td><code>scroll</code>, <code>mouse wheel</code></td><td>The element, or the viewport without a selector</td></tr>
+    <tr><td><code>read</code></td><td><code>snapshot</code></td><td>The element, or the viewport without a selector</td></tr>
+    <tr><td><code>hover</code></td><td><code>hover</code>, <code>mouse move</code></td><td>The element, or the point the pointer moves to</td></tr>
+    <tr><td><code>select</code></td><td><code>select</code></td><td>The field</td></tr>
+    <tr><td><code>drag</code></td><td><code>drag</code></td><td>The source in the first message, the destination in the second</td></tr>
+  </tbody>
+</table>
+
+`find` sends the kind of the action it runs. `drag` sends two messages. Any other command sends at most one, and none when there is nothing to do, for example `check` on a box that is already checked, or when the target is refused before the action starts.
+
+`box` uses the coordinates of [mouse events](#mouse-events): CSS pixels in the page's viewport, including for targets inside iframes. Scale it by the latest frame's `metadata.deviceWidth` and `metadata.deviceHeight` to place it on the displayed frame. A point has a width and height of 0. The box can extend outside the viewport, and it is `null` when nothing has focus or the target could not be measured. On Lightpanda, `box` follows its approximate layout, which can differ from what Chrome draws.
+
+The message never includes the text, key, selected value, or selector. The separate `command` message does carry the command's parameters, except for a sealed fill, which sends no `command` message.
+
+A message announces an action and does not confirm it. The action can still fail, and a slow client can miss messages, so do not wait for a matching end. Frames travel separately, so an `action` message can arrive before the frame that shows the page scrolled to the target. Actions refused by policy or waiting for confirmation, and input sent by stream clients, are not announced.
+
 ### Frame delivery
 
 Frames are delivered latest-first: the server holds only the newest frame and reads it at send time, so every frame produced while an earlier one is still being written is skipped instead of queued. The application never builds a backlog.

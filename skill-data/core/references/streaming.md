@@ -68,8 +68,9 @@ Every message is JSON text with a `type` field.
 - `tabs`: the current tab list, sent on connect when tabs are known and on change.
 - `url`: on Chrome, full-document, History API, and fragment navigation in the active tab's main frame. Child-frame and background-tab navigation is ignored.
 - `console`: console events.
+- `action`: on Chrome and Lightpanda (whose layout, and so `box`, is approximate), sent just before the agent acts on the page, as `{"type":"action","kind":"click","box":{"x":140,"y":100,"width":120,"height":50},"timestamp":1785038682238}`. `kind` is `click`, `type`, `key`, `scroll`, `read` (a snapshot), `hover`, `select`, or `drag` (two messages, source then destination). `box` is in CSS pixels of the page's viewport, the same space as `input_mouse`; a point has zero size, and `null` means nothing has focus or the target could not be measured. It never carries the text, key, value, or selector. The action can still fail after it, and input from stream clients is not announced.
 
-Status, tabs, url, and console travel on an ordered channel: they are delivered in order and are never replaced by a newer message the way frames are. They are not unconditionally durable. A client that falls far enough behind can lag out of that channel and lose messages it never saw, so treat console output as a live feed, not an audit log.
+Status, tabs, url, console, and action travel on an ordered channel: they are delivered in order and are never replaced by a newer message the way frames are. They are not unconditionally durable. A client that falls far enough behind can lag out of that channel and lose messages it never saw, so treat console output as a live feed, not an audit log.
 
 ## Messages from the client
 
