@@ -1016,6 +1016,10 @@ struct DashboardConfig {
     allowed_origins: Vec<String>,
     #[serde(default)]
     access_token: Option<String>,
+    /// Fork: version of the binary that runs the dashboard. One from before
+    /// the stream token cannot reach the sessions of a newer daemon.
+    #[serde(default)]
+    version: Option<String>,
 }
 
 impl DashboardConfig {
@@ -1029,6 +1033,7 @@ impl DashboardConfig {
             port,
             allowed_origins,
             access_token,
+            version: Some(env!("CARGO_PKG_VERSION").to_string()),
         })
     }
 
@@ -1202,6 +1207,16 @@ fn dashboard_config_issue(
                 .to_string(),
         );
     }
+    if running.version != requested.version {
+        return Some(format!(
+            "Dashboard is already running from {}, not agent-browser {}. Run 'agent-browser dashboard stop' before starting it again.",
+            running
+                .version
+                .as_deref()
+                .map_or("an older agent-browser".to_string(), |v| format!("agent-browser {v}")),
+            requested.version.as_deref().unwrap_or("(unknown)")
+        ));
+    }
     if running.has_same_settings_as(requested) {
         return None;
     }
@@ -1230,6 +1245,7 @@ fn run_dashboard_start(port: u16, allowed_origins: Vec<String>, json_mode: bool)
                     port,
                     allowed_origins,
                     access_token: None,
+                    version: Some(env!("CARGO_PKG_VERSION").to_string()),
                 };
                 if let Some(error) =
                     dashboard_config_issue(running_config.as_ref(), &requested_config)
@@ -3200,6 +3216,13 @@ mod tests {
         assert_eq!(dashboard_config_issue(Some(&equivalent), &requested), None);
         assert!(dashboard_config_issue(Some(&changed), &requested).is_some());
         assert!(dashboard_config_issue(None, &requested).is_some());
+
+        let older = DashboardConfig {
+            version: None,
+            ..DashboardConfig::new(equivalent.port, equivalent.allowed_origins.clone()).unwrap()
+        };
+        let issue = dashboard_config_issue(Some(&older), &requested).unwrap();
+        assert!(issue.contains("dashboard stop"), "{issue}");
     }
 
     #[test]

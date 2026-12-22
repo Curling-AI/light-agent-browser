@@ -84,6 +84,7 @@ fn seed_running_dashboard(tmp: &TempDir, port: u16, allowed_origins: &[&str]) ->
         "port": port,
         "allowed_origins": allowed_origins,
         "access_token": "a".repeat(64),
+        "version": env!("CARGO_PKG_VERSION"),
     });
     std::fs::write(
         socket_dir.join("dashboard.config"),

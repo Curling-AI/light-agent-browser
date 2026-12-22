@@ -1606,7 +1606,11 @@ mod tests {
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         client.write_all(request.as_bytes()).await.unwrap();
 
-        let request = upstream_request.await.unwrap().to_ascii_lowercase();
+        let request = tokio::time::timeout(std::time::Duration::from_secs(5), upstream_request)
+            .await
+            .expect("the proxy never connected upstream")
+            .unwrap()
+            .to_ascii_lowercase();
         handler.await.unwrap();
         assert!(
             request.contains("\r\nauthorization: bearer tok\r\n"),

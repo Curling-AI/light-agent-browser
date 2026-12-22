@@ -200,6 +200,10 @@
       {
         "from": "launch.mutate: append local launch args, extensions, or init scripts before Chrome starts",
         "to": "launch.mutate: append local launch args, extensions, or init scripts before a local Chrome launch starts"
+      },
+      {
+        "from": "# Stop runtime streaming and remove the .stream metadata file",
+        "to": "# Stop runtime streaming and remove the .stream and .stream-token files"
       }
     ],
     "/configuration": [

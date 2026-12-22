@@ -5237,7 +5237,8 @@ For reverse-proxied origins, start prints private external access URLs
 containing an unguessable fragment token. Open the matching URL to establish
 the browser session and do not share it. Loopback URLs do not require or
 receive this token. Configure a reverse proxy to redact cookies from logs.
-Stop the dashboard before changing its port or allowed origins.
+Stop the dashboard before changing its port or allowed origins, and before
+starting it from another agent-browser version.
 
 Options:
   --port <n>           Port for the dashboard server (default: 4848)
@@ -5350,7 +5351,9 @@ Notes:
     only by the owner. 'stream disable' removes both files. Open the
     preview UI through 'agent-browser dashboard'.
   - Set AGENT_BROWSER_STREAM_DISABLE_COMMAND=1 to turn off /api/command
-    on the stream port (404).
+    on the stream port (404). The daemon reads it when it starts, not from
+    'stream enable': run 'agent-browser close' first if the session is
+    running.
   - WebSocket clients trigger frame streaming automatically.
   - On Chrome, URL messages follow full-document, History API, and fragment
     navigation in the active tab's main frame. Child-frame and background-tab
@@ -6401,7 +6404,7 @@ Environment:
   AGENT_BROWSER_STREAM_MAX_WIDTH  Cap frame width in pixels (default: the viewport)
   AGENT_BROWSER_STREAM_MAX_HEIGHT Cap frame height in pixels (default: the viewport)
   AGENT_BROWSER_STREAM_DISABLE_COMMAND
-                                 Turn off /api/command on the stream port (1, true, yes, on)
+                                 Turn off /api/command on the stream port (1, true, yes, on); read when the daemon starts
   AGENT_BROWSER_DASHBOARD_ALLOWED_ORIGINS
                                  Comma-separated exact HTTPS origins allowed for a reverse-proxied dashboard
   AGENT_BROWSER_IDLE_TIMEOUT_MS  Auto-shutdown daemon after N ms of inactivity (default: 3600000 = 1h; 0 disables)

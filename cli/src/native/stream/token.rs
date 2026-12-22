@@ -6,16 +6,18 @@
 //! `<session>.stream`, owner-only on Unix, before it writes the port.
 
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 
 use serde_json::Value;
-use tokio::io::AsyncReadExt;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::Request;
 
 use crate::native::human::is_on;
+use crate::native::state::write_private;
 use crate::session_files::SessionFile;
 
 use super::dashboard::{constant_time_eq, write_json_error_response_no_cors};
@@ -65,8 +67,15 @@ impl StreamAuth {
     }
 }
 
-/// Answers a refused connection. Reads the peeked bytes first, because closing
-/// a socket with unread data sends a reset that can drop the response.
+/// Most a refused connection may still send after the answer, and how long it
+/// gets to send it.
+const REFUSAL_DRAIN_BYTES: usize = 256 * 1024;
+const REFUSAL_DRAIN_TIME: Duration = Duration::from_secs(1);
+
+/// Answers a refused connection. Closing a socket with unread data sends a
+/// reset that can drop the answer, so the request is read first: the peeked
+/// bytes, then, after the answer and a FIN, whatever else the client sends, up
+/// to [`REFUSAL_DRAIN_BYTES`] within [`REFUSAL_DRAIN_TIME`].
 pub(super) async fn refuse(mut stream: TcpStream, peeked_len: usize, status: &'static str) {
     let mut discard = vec![0u8; peeked_len];
     let _ = stream.read_exact(&mut discard).await;
@@ -76,6 +85,18 @@ pub(super) async fn refuse(mut stream: TcpStream, peeked_len: usize, status: &'s
         "Not found."
     };
     write_json_error_response_no_cors(&mut stream, status, message).await;
+    let _ = stream.shutdown().await;
+    let _ = tokio::time::timeout(REFUSAL_DRAIN_TIME, async {
+        let mut sink = [0u8; 8192];
+        let mut left = REFUSAL_DRAIN_BYTES;
+        while left > 0 {
+            match stream.read(&mut sink).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => left = left.saturating_sub(read),
+            }
+        }
+    })
+    .await;
 }
 
 impl StreamServer {
@@ -83,23 +104,6 @@ impl StreamServer {
     pub fn token(&self) -> &str {
         &self.auth.token
     }
-}
-
-/// Writes `token` to `path`, readable only by the owner on Unix. On Windows the
-/// file inherits the socket directory's ACL.
-pub(crate) fn write_file(path: &Path, token: &str) -> std::io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)?.write_all(token.as_bytes())
 }
 
 /// Writes the session's token, then its port, so a client that finds the port
@@ -112,7 +116,8 @@ pub(crate) async fn write_discovery_files(
 ) -> Result<(), String> {
     let token_path = SessionFile::StreamToken.path_in(dir, session);
     let port_path = SessionFile::Stream.path_in(dir, session);
-    let written = write_file(&token_path, server.token())
+    // Owner-only on Unix; on Windows the file inherits the socket directory's ACL.
+    let written = write_private(&token_path, server.token().as_bytes())
         .map_err(|e| {
             format!(
                 "Failed to write stream token '{}': {e}",
@@ -150,14 +155,25 @@ pub(crate) fn ws_request(port: u16, path: &str, token: Option<&str>) -> Request 
 
 /// Token of the active session streaming on `port`, from its `.stream-token`
 /// file. `None` for a daemon older than the token, which needs none.
+///
+/// Files a dead daemon left behind can name the same port and still pass the
+/// liveness check (Windows reports every pid alive; Unix reuses pids). Only one
+/// process can hold the port, and the live daemon wrote its `.stream` after it
+/// bound it, so after any leftover: the newest `.stream` wins.
+/// shortcut: trusts file mtimes, so a clock set back between the two daemons
+/// picks the stale token; retry the other tokens on a 401 if that ever shows up.
 pub(super) fn token_for_port(port: u16) -> Option<String> {
     let sessions: Vec<Value> = serde_json::from_str(&discover_sessions()).ok()?;
     let session = sessions
         .iter()
-        .find(|session| session["port"].as_u64() == Some(u64::from(port)))?["session"]
-        .as_str()?
-        .to_string();
-    let token = fs::read_to_string(SessionFile::StreamToken.path(&session)).ok()?;
+        .filter(|session| session["port"].as_u64() == Some(u64::from(port)))
+        .filter_map(|session| session["session"].as_str())
+        .max_by_key(|session| {
+            fs::metadata(SessionFile::Stream.path(session))
+                .and_then(|metadata| metadata.modified())
+                .ok()
+        })?;
+    let token = fs::read_to_string(SessionFile::StreamToken.path(session)).ok()?;
     Some(token.trim().to_string())
 }
 
@@ -187,7 +203,6 @@ mod tests {
     use crate::native::stream::IdleActivity;
     use crate::test_utils::EnvGuard;
     use std::sync::Arc;
-    use tokio::io::AsyncWriteExt;
     use tokio_tungstenite::tungstenite::Error as WsError;
 
     fn auth(command_disabled: bool) -> StreamAuth {
@@ -245,26 +260,6 @@ mod tests {
             auth(true).refusal(&request("/api/command", None)),
             Some("401 Unauthorized")
         );
-    }
-
-    #[test]
-    fn write_file_replaces_any_previous_file_with_the_token() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.stream-token");
-        fs::write(&path, "old").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        }
-        write_file(&path, "secret").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "secret");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
     }
 
     async fn start(name: &str) -> StreamServer {
@@ -380,6 +375,107 @@ mod tests {
             .unwrap();
         assert!(first.into_text().unwrap().contains(r#""type":"status""#));
         server.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refusal_reaches_a_client_whose_body_was_not_read() {
+        let server = start("token-big-body").await;
+        let port = server.port();
+        let body = vec![b'x'; 64 * 1024];
+        let client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut request = format!(
+            "POST /api/command HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        request.extend_from_slice(&body);
+        let (mut reader, mut writer) = client.into_split();
+        // One write, so most of the body is already waiting, unread, when the
+        // server answers from the 4096 bytes it peeked.
+        let sender = tokio::spawn(async move {
+            let _ = writer.write_all(&request).await;
+            writer
+        });
+        let mut response = Vec::new();
+        let mut chunk = [0u8; 4096];
+        // A close over the unread body resets the connection where the answer
+        // should end. Either the FIN or the drain prevents that on its own;
+        // `refusal_lets_a_client_finish_sending_its_body` needs both.
+        let closed_cleanly = loop {
+            match tokio::time::timeout(Duration::from_secs(5), reader.read(&mut chunk)).await {
+                Ok(Ok(0)) => break true,
+                Ok(Ok(read)) => response.extend_from_slice(&chunk[..read]),
+                _ => break false,
+            }
+        };
+        drop(sender.await);
+        let response = String::from_utf8_lossy(&response);
+        assert!(
+            response.starts_with("HTTP/1.1 401 Unauthorized"),
+            "{response}"
+        );
+        assert!(closed_cleanly, "the refusal reset the connection");
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn refusal_lets_a_client_finish_sending_its_body() {
+        let server = start("token-late-body").await;
+        let port = server.port();
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        // Headers only: the body comes after the answer, like a client that
+        // sends its body without waiting for a 100 Continue.
+        let head = format!(
+            "POST /api/command HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 65536\r\n\r\n"
+        );
+        client.write_all(head.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut response))
+            .await
+            .expect("the refusal never ended")
+            .unwrap();
+        let response = String::from_utf8_lossy(&response);
+        assert!(
+            response.starts_with("HTTP/1.1 401 Unauthorized"),
+            "{response}"
+        );
+        // Without the drain the server's socket is gone once it answers, so
+        // the body hits a reset and the client reports an error.
+        for part in 0..4 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            client
+                .write_all(&[b'x'; 16 * 1024])
+                .await
+                .unwrap_or_else(|error| panic!("body part {part} was reset: {error}"));
+        }
+        server.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn token_for_port_prefers_the_newest_stream_file_on_that_port() {
+        let guard = EnvGuard::new(&["AGENT_BROWSER_SOCKET_DIR", "XDG_RUNTIME_DIR"]);
+        let dir = tempfile::tempdir().unwrap();
+        guard.set("AGENT_BROWSER_SOCKET_DIR", dir.path().to_str().unwrap());
+        guard.remove("XDG_RUNTIME_DIR");
+        let pid = std::process::id().to_string();
+        for session in ["a", "b"] {
+            fs::write(dir.path().join(format!("{session}.stream")), "9555").unwrap();
+            fs::write(dir.path().join(format!("{session}.pid")), &pid).unwrap();
+            fs::write(dir.path().join(format!("{session}.stream-token")), session).unwrap();
+        }
+        let now = std::time::SystemTime::now();
+        // Either order, so a lookup that takes the first match fails one of them.
+        for (stale, live) in [("a", "b"), ("b", "a")] {
+            for (session, age) in [(stale, 60), (live, 0)] {
+                fs::File::options()
+                    .write(true)
+                    .open(dir.path().join(format!("{session}.stream")))
+                    .unwrap()
+                    .set_modified(now - Duration::from_secs(age))
+                    .unwrap();
+            }
+            assert_eq!(token_for_port(9555).as_deref(), Some(live));
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -54,11 +54,15 @@ Connect to `ws://localhost:9223` to receive frames and send input.
 
 ### Authentication
 
-Every connection to the stream port, WebSocket upgrade or HTTP request, must send `Authorization: Bearer <token>`. Without the header, or with a wrong token, the server answers 401 before any other check. Each time the stream server starts, the daemon generates a new 256-bit token and writes it to `<session>.stream-token` in the socket directory (`AGENT_BROWSER_SOCKET_DIR`, the runtime dir or `~/.agent-browser`), next to `<session>.stream`, which holds the port. On Unix the token file is readable only by its owner; on Windows it relies on the access rules of the socket directory. A client should read both files whenever it reconnects, because `stream enable` after `stream disable` brings a new port and a new token.
+Every connection to the stream port, WebSocket upgrade or HTTP request, must send `Authorization: Bearer <token>`. Without the header, or with a wrong token, the server answers 401 before any other check. Each time the stream server starts, at daemon startup or on `stream enable`, the daemon generates a new 256-bit token and writes it to `<session>.stream-token` in the socket directory, next to `<session>.stream`, which holds the port. The port is new too, unless `AGENT_BROWSER_STREAM_PORT` (at daemon start) or `stream enable --port` pins it. On Unix the token file is readable only by its owner; on Windows it relies on the access rules of the socket directory. A client should read both files whenever it reconnects.
+
+The socket directory is `AGENT_BROWSER_SOCKET_DIR` when it is set, otherwise `$XDG_RUNTIME_DIR/agent-browser` when `XDG_RUNTIME_DIR` is set (common on Linux), otherwise `~/.agent-browser`, and the system temp directory's `agent-browser` folder when there is no home directory. With `AGENT_BROWSER_NAMESPACE`, the files move to `namespaces/<namespace>/run` inside that directory. The example below assumes `~/.agent-browser` and the `default` session:
 
 ```bash
-TOKEN=$(cat ~/.agent-browser/default.stream-token)
-curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9223/api/status
+DIR=~/.agent-browser   # the default socket directory; see above
+PORT=$(cat "$DIR/default.stream")
+TOKEN=$(cat "$DIR/default.stream-token")
+curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/api/status"
 ```
 
 Browsers cannot add this header to a page load or a WebSocket, so open the preview UI through [`agent-browser dashboard`](/dashboard): its proxy reads the token and forwards it. The `Origin` and `Host` checks below still apply to a client that sends the right token. A custom viewer behind a reverse proxy works only when the proxy adds the header, and a client that sends no `Origin` still needs the token.
@@ -77,7 +81,7 @@ The same port serves the session preview UI and a JSON API under `/api/` (`tabs`
 
 Anything else gets a 403 with no CORS headers, so a page on another origin cannot read these routes or call them. A custom tool that posts to `/api/command`, `/api/chat` or `/api/sessions` must send `Origin: http://127.0.0.1:<port>` (or the `localhost` form) with its `Host` header.
 
-To turn off `/api/command`, set `AGENT_BROWSER_STREAM_DISABLE_COMMAND=1` (or `true`, `yes`, `on`) in the daemon's environment. The route then answers 404 even to a request with the right token and a same-origin `Origin`. The other routes, including `/api/chat` and `POST /api/sessions`, stay available behind the token. The daemon reads the variable when the stream server starts, at daemon startup and on `stream enable`.
+To turn off `/api/command`, set `AGENT_BROWSER_STREAM_DISABLE_COMMAND=1` (or `true`, `yes`, `on`) in the daemon's environment. The route then answers 404 even to a request with the right token and a same-origin `Origin`. The other routes, including `/api/chat` and `POST /api/sessions`, stay available behind the token. The variable is read from the daemon's environment, not from the command that runs `stream enable`, so set it before the daemon starts; if the session is already running, run `agent-browser close` first.
 
 ### Frame messages
 
