@@ -15,6 +15,8 @@ To bind to a specific port, set `AGENT_BROWSER_STREAM_PORT`:
 AGENT_BROWSER_STREAM_PORT=9223 agent-browser open example.com
 ```
 
+If that port is taken when the daemon starts, it binds an OS-assigned port instead; `<session>.stream` holds the port actually in use.
+
 You can also manage streaming at runtime:
 
 ```bash
@@ -54,7 +56,7 @@ Connect to `ws://localhost:9223` to receive frames and send input.
 
 ### Authentication
 
-Every connection to the stream port, WebSocket upgrade or HTTP request, must send `Authorization: Bearer <token>`. Without the header, or with a wrong token, the server answers 401 before any other check. Each time the stream server starts, at daemon startup or on `stream enable`, the daemon generates a new 256-bit token and writes it to `<session>.stream-token` in the socket directory, next to `<session>.stream`, which holds the port. The port is new too, unless `AGENT_BROWSER_STREAM_PORT` (at daemon start) or `stream enable --port` pins it. On Unix the token file is readable only by its owner; on Windows it relies on the access rules of the socket directory. A client should read both files whenever it reconnects.
+Every connection to the stream port, WebSocket upgrade or HTTP request, must send `Authorization: Bearer <token>`. Without the header, or with a wrong token, the server answers 401 before any other check. Each time the stream server starts, at daemon startup or on `stream enable`, the daemon generates a new 256-bit token and writes it to `<session>.stream-token` in the socket directory, next to `<session>.stream`, which holds the port. The port is new too, unless `stream enable --port` pins it or `AGENT_BROWSER_STREAM_PORT` asks for one at daemon start. If the port that `AGENT_BROWSER_STREAM_PORT` asks for is taken, the daemon binds a free one without failing (`stream enable --port` fails instead), so always read the port from `<session>.stream`. On Unix the token file is readable only by its owner; on Windows it relies on the access rules of the socket directory. A client should read both files whenever it reconnects.
 
 The socket directory is `AGENT_BROWSER_SOCKET_DIR` when it is set, otherwise `$XDG_RUNTIME_DIR/agent-browser` when `XDG_RUNTIME_DIR` is set (common on Linux), otherwise `~/.agent-browser`, and the system temp directory's `agent-browser` folder when there is no home directory. With `AGENT_BROWSER_NAMESPACE`, the files move to `namespaces/<namespace>/run` inside that directory. The example below assumes `~/.agent-browser` and the `default` session:
 

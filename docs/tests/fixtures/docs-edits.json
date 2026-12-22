@@ -386,6 +386,10 @@
       {
         "from": "Default iOS device UDID for the ios provider.",
         "to": "Default iOS device name for the ios provider."
+      },
+      {
+        "from": "Set this to bind to a specific port (e.g., <code>9223</code>).</td>",
+        "to": "Set this to bind to a specific port (e.g., <code>9223</code>). If that port is taken when the daemon starts, it binds an OS-assigned port instead.</td>"
       }
     ],
     "/plugins": [

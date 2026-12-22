@@ -32,6 +32,8 @@ By default each session binds its WebSocket stream server to an OS-assigned port
 AGENT_BROWSER_STREAM_PORT=9223 agent-browser open example.com
 ```
 
+If that port is taken when the daemon starts, it binds an OS-assigned port instead.
+
 You can also use the runtime commands to control streaming on a running session:
 
 ```bash

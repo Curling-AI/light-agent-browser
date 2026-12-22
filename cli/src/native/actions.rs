@@ -32468,9 +32468,7 @@ pub(crate) mod tests {
             tokio_tungstenite::connect_async(crate::native::stream::token::ws_request(
                 port,
                 "",
-                Some(&crate::native::stream::token::token_written_for(
-                    port.into(),
-                )),
+                Some(state.stream_server.as_ref().unwrap().token()),
             ))
             .await
             .expect("stream client should connect");

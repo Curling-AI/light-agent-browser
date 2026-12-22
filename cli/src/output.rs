@@ -5348,8 +5348,8 @@ Notes:
   - Every connection to the stream port, WebSocket or HTTP, must send
     Authorization: Bearer <token>, or it gets 401. The token is in
     <socket dir>/<session>.stream-token, next to <session>.stream, readable
-    only by the owner. 'stream disable' removes both files. Open the
-    preview UI through 'agent-browser dashboard'.
+    only by the owner on Unix. 'stream disable' removes both files. Open
+    the preview UI through 'agent-browser dashboard'.
   - Set AGENT_BROWSER_STREAM_DISABLE_COMMAND=1 to turn off /api/command
     on the stream port (404). The daemon reads it when it starts, not from
     'stream enable': run 'agent-browser close' first if the session is
@@ -5377,7 +5377,8 @@ Notes:
     viewportHeight are the configured viewport and can differ from it.
   - 'screencast_start' and 'screencast_stop' still control explicit CDP screencasts.
   - Streaming is always enabled. Set AGENT_BROWSER_STREAM_PORT to bind to a
-    specific port instead of the default OS-assigned port.
+    specific port instead of the default OS-assigned port. If that port is
+    taken when the daemon starts, it binds an OS-assigned one instead.
 
 Global Options:
   --json               Output as JSON

@@ -387,7 +387,7 @@ async fn handle_connection(
     };
     let request = String::from_utf8_lossy(&buf[..n]);
     if let Some(status) = auth.refusal(&request) {
-        super::token::refuse(stream, n, status).await;
+        super::token::refuse(stream, status).await;
         return;
     }
 

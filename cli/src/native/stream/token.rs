@@ -69,16 +69,14 @@ impl StreamAuth {
 
 /// Most a refused connection may still send after the answer, and how long it
 /// gets to send it.
-const REFUSAL_DRAIN_BYTES: usize = 256 * 1024;
+const REFUSAL_DRAIN_BYTES: u64 = 256 * 1024;
 const REFUSAL_DRAIN_TIME: Duration = Duration::from_secs(1);
 
 /// Answers a refused connection. Closing a socket with unread data sends a
-/// reset that can drop the answer, so the request is read first: the peeked
-/// bytes, then, after the answer and a FIN, whatever else the client sends, up
-/// to [`REFUSAL_DRAIN_BYTES`] within [`REFUSAL_DRAIN_TIME`].
-pub(super) async fn refuse(mut stream: TcpStream, peeked_len: usize, status: &'static str) {
-    let mut discard = vec![0u8; peeked_len];
-    let _ = stream.read_exact(&mut discard).await;
+/// reset that can drop the answer, so after the answer and a FIN it reads what
+/// the client sent and still sends (the peeked bytes included), up to
+/// [`REFUSAL_DRAIN_BYTES`] within [`REFUSAL_DRAIN_TIME`].
+pub(super) async fn refuse(mut stream: TcpStream, status: &'static str) {
     let message = if status.starts_with("401") {
         "Missing or invalid stream token."
     } else {
@@ -86,16 +84,11 @@ pub(super) async fn refuse(mut stream: TcpStream, peeked_len: usize, status: &'s
     };
     write_json_error_response_no_cors(&mut stream, status, message).await;
     let _ = stream.shutdown().await;
-    let _ = tokio::time::timeout(REFUSAL_DRAIN_TIME, async {
-        let mut sink = [0u8; 8192];
-        let mut left = REFUSAL_DRAIN_BYTES;
-        while left > 0 {
-            match stream.read(&mut sink).await {
-                Ok(0) | Err(_) => break,
-                Ok(read) => left = left.saturating_sub(read),
-            }
-        }
-    })
+    let mut rest = (&mut stream).take(REFUSAL_DRAIN_BYTES);
+    let _ = tokio::time::timeout(
+        REFUSAL_DRAIN_TIME,
+        tokio::io::copy(&mut rest, &mut tokio::io::sink()),
+    )
     .await;
 }
 
@@ -374,47 +367,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(first.into_text().unwrap().contains(r#""type":"status""#));
-        server.shutdown().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn refusal_reaches_a_client_whose_body_was_not_read() {
-        let server = start("token-big-body").await;
-        let port = server.port();
-        let body = vec![b'x'; 64 * 1024];
-        let client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let mut request = format!(
-            "POST /api/command HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n",
-            body.len()
-        )
-        .into_bytes();
-        request.extend_from_slice(&body);
-        let (mut reader, mut writer) = client.into_split();
-        // One write, so most of the body is already waiting, unread, when the
-        // server answers from the 4096 bytes it peeked.
-        let sender = tokio::spawn(async move {
-            let _ = writer.write_all(&request).await;
-            writer
-        });
-        let mut response = Vec::new();
-        let mut chunk = [0u8; 4096];
-        // A close over the unread body resets the connection where the answer
-        // should end. Either the FIN or the drain prevents that on its own;
-        // `refusal_lets_a_client_finish_sending_its_body` needs both.
-        let closed_cleanly = loop {
-            match tokio::time::timeout(Duration::from_secs(5), reader.read(&mut chunk)).await {
-                Ok(Ok(0)) => break true,
-                Ok(Ok(read)) => response.extend_from_slice(&chunk[..read]),
-                _ => break false,
-            }
-        };
-        drop(sender.await);
-        let response = String::from_utf8_lossy(&response);
-        assert!(
-            response.starts_with("HTTP/1.1 401 Unauthorized"),
-            "{response}"
-        );
-        assert!(closed_cleanly, "the refusal reset the connection");
         server.shutdown().await;
     }
 

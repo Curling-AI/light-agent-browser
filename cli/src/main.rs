@@ -1208,14 +1208,10 @@ fn dashboard_config_issue(
         );
     }
     if running.version != requested.version {
-        return Some(format!(
-            "Dashboard is already running from {}, not agent-browser {}. Run 'agent-browser dashboard stop' before starting it again.",
-            running
-                .version
-                .as_deref()
-                .map_or("an older agent-browser".to_string(), |v| format!("agent-browser {v}")),
-            requested.version.as_deref().unwrap_or("(unknown)")
-        ));
+        return Some(
+            "Dashboard is already running from another agent-browser version. Run 'agent-browser dashboard stop' before starting it again."
+                .to_string(),
+        );
     }
     if running.has_same_settings_as(requested) {
         return None;

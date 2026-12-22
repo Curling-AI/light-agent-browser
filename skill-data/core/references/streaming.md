@@ -23,7 +23,7 @@ agent-browser stream enable            # Create the server (--port to pin one)
 agent-browser stream disable           # Tear it down
 ```
 
-`AGENT_BROWSER_STREAM_PORT` pins the port when the daemon starts; a later `stream enable` without `--port` picks a new one.
+`AGENT_BROWSER_STREAM_PORT` asks for a port when the daemon starts; if it is taken, the daemon binds a free one without failing, and a later `stream enable` without `--port` picks a new one. Read the real port from `<session>.stream`.
 
 Frame encoding is daemon-wide, read once at startup:
 
@@ -39,7 +39,7 @@ Read the port from `stream status --json` rather than assuming one; the OS-assig
 
 ## Connecting
 
-Every connection to the port, WebSocket or HTTP, must send `Authorization: Bearer <token>`, or it gets a 401. The token is in `<session>.stream-token` in the socket directory, next to `<session>.stream` (the port), owner-only on Unix. Every start of the stream server (daemon start, `stream enable`) writes a new token, and a new port unless `AGENT_BROWSER_STREAM_PORT` (at daemon start) or `stream enable --port` pins it; `stream disable` removes both files. The socket directory is `AGENT_BROWSER_SOCKET_DIR`, else `$XDG_RUNTIME_DIR/agent-browser`, else `~/.agent-browser` (the temp dir's `agent-browser` without a home), plus `namespaces/<namespace>/run` under `AGENT_BROWSER_NAMESPACE`. The example assumes `~/.agent-browser` and the `default` session. Browsers cannot send the header, so open the preview UI through `agent-browser dashboard`, whose proxy adds it. The `Origin` rules below apply on top of the token: a custom viewer's reverse proxy must add the header, and a client that sends no `Origin` still needs the token.
+Every connection to the port, WebSocket or HTTP, must send `Authorization: Bearer <token>`, or it gets a 401. The token is in `<session>.stream-token` in the socket directory, next to `<session>.stream` (the port), owner-only on Unix. Every start of the stream server (daemon start, `stream enable`) writes a new token, and a new port unless `stream enable --port` pins it (`AGENT_BROWSER_STREAM_PORT` only asks for one at daemon start and falls back to a free port when it is taken); `stream disable` removes both files. The socket directory is `AGENT_BROWSER_SOCKET_DIR`, else `$XDG_RUNTIME_DIR/agent-browser`, else `~/.agent-browser` (the temp dir's `agent-browser` without a home), plus `namespaces/<namespace>/run` under `AGENT_BROWSER_NAMESPACE`. The example assumes `~/.agent-browser` and the `default` session. Browsers cannot send the header, so open the preview UI through `agent-browser dashboard`, whose proxy adds it. The `Origin` rules below apply on top of the token: a custom viewer's reverse proxy must add the header, and a client that sends no `Origin` still needs the token.
 
 ```bash
 DIR=~/.agent-browser   # the default socket directory
