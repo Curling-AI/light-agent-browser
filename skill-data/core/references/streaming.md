@@ -65,7 +65,7 @@ Every message is JSON text with a `type` field.
 `seq` is a monotonic frame id, echoed back under ack pacing and stable across browser relaunches. `metadata.timestamp` is the capture time in epoch milliseconds, so `Date.now() - timestamp` is the age of the frame being drawn. The other message types:
 
 - `status`: connection state, screencasting flag, viewport size, engine, recording flag. Sent once on connect and again on change.
-- `tabs`: the current tab list, sent on connect when tabs are known and on change.
+- `tabs`: the current tab list, sent on connect when tabs are known, at the end of every command, and on change between commands. A popup, a navigation, a closed tab, or a new title arrives within about a second without a command. A change made while a command runs is sent when that command ends.
 - `url`: on Chrome, full-document, History API, and fragment navigation in the active tab's main frame. Child-frame and background-tab navigation is ignored.
 - `console`: console events.
 

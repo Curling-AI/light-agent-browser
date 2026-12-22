@@ -3,6 +3,7 @@ pub(crate) mod chat;
 mod dashboard;
 mod discovery;
 mod http;
+pub(crate) mod live_tabs;
 pub(crate) mod origin;
 mod websocket;
 
@@ -270,6 +271,8 @@ pub struct StreamServer {
     viewport_width: Arc<Mutex<u32>>,
     viewport_height: Arc<Mutex<u32>>,
     last_tabs: Arc<RwLock<Vec<Value>>>,
+    /// Fork: what the tab list sent between commands is compared with (live_tabs.rs).
+    sent: Mutex<live_tabs::Sent>,
     firefox_tabs: Arc<FirefoxTabs>,
     last_engine: Arc<RwLock<String>>,
     recording: Arc<Mutex<bool>>,
@@ -570,6 +573,7 @@ impl StreamServer {
                 viewport_width,
                 viewport_height,
                 last_tabs,
+                sent: Mutex::default(),
                 firefox_tabs,
                 last_engine,
                 recording,
@@ -740,6 +744,7 @@ impl StreamServer {
         let session_changed = *session_guard != session_id;
         *session_guard = session_id;
         *tabs_guard = tabs.to_vec();
+        self.sent.lock().await.tabs = tabs.to_vec();
         // New WebSocket clients seed themselves from the frame watch before
         // they notify the CDP loop. Never let that seed belong to another tab.
         if session_changed {

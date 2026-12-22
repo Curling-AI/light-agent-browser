@@ -646,7 +646,7 @@ type IdleLock = std::pin::Pin<
 /// Run the periodic browser maintenance tick in the background, skipping it
 /// when a command holds the state lock. A skipped tick loses nothing: CDP
 /// events stay buffered and autosave is rechecked on the next tick.
-fn spawn_background_tick_if_idle(
+pub(crate) fn spawn_background_tick_if_idle(
     state: Arc<tokio::sync::Mutex<DaemonState>>,
     autosave_interval_ms: u64,
 ) -> bool {
@@ -671,6 +671,7 @@ fn spawn_background_tick_if_idle(
                     error
                 );
             } else {
+                crate::native::stream::live_tabs::sync(&mut state).await;
                 maybe_autosave_restore_state(&mut state, autosave_interval_ms).await;
                 state.sync_firefox_live().await;
             }
