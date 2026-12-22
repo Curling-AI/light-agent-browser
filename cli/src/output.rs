@@ -3527,7 +3527,8 @@ sealed: the snapshot shows [sealed] instead of its value, get value, text, html 
 attr on it are refused (code sealed), eval, wait --fn, addscript and addinitscript
 are refused (code sealed_page) until the main frame navigates, screenshots draw it
 masked, and the value is replaced by [sealed] in every response, console message,
-request log and HAR, also URL- and JSON-encoded. The value stays in the daemon's
+request log and HAR, and in the stream's tab and URL messages, also URL- and
+JSON-encoded. The value stays in the daemon's
 memory until its tab closes. MCP has no sealed fill.
 Chrome without --profile opens its pages off the record, so it writes nothing a page
 sends to its temporary profile on disk. With --profile or --extension it writes form
@@ -5449,6 +5450,15 @@ Notes:
   - On Chrome, URL messages follow full-document, History API, and fragment
     navigation in the active tab's main frame. Child-frame and background-tab
     navigation does not emit URL messages.
+  - Tab messages carry the tab list. CDP browsers (Chrome, Lightpanda) send it
+    at the end of every command and within about a second of a change between
+    commands. Obscura does not report a title a script sets: the list keeps the
+    title the page loaded with until a command switches to that tab. Firefox
+    sends the list about once a second while a client is connected, even if
+    nothing changed, and after every command. WebDriver sessions (Safari, iOS)
+    do not report their tabs.
+  - In URL and tab messages, [sealed] replaces a value filled with
+    'fill --sealed'.
   - Frames are delivered latest-first: the newest frame is picked at send
     time, so frames produced during an in-flight write are skipped, never
     queued. Input events dispatch immediately, independent of frame

@@ -1057,7 +1057,6 @@ pub(crate) async fn kill_shared_process(
 }
 
 impl BrowserManager {
-    #[cfg(test)]
     pub(super) fn owns_obscura_process(&self) -> bool {
         matches!(
             self.browser_process.as_ref(),

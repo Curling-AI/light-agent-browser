@@ -57,8 +57,15 @@ pub(crate) async fn sync(state: &mut DaemonState) {
 /// Chrome announces a navigation before the document has a title and sends nothing
 /// when it gets one. The browser process answers, so a page blocked by a dialog
 /// does not hold this up.
+///
+/// Obscura answers with the title the page had when it loaded, which would undo
+/// a newer one that a command read.
 // shortcut: a remote browser slower than the deadline keeps the announced title, raise it if one is streamed
+// shortcut: an Obscura attached over CDP reports itself as Chrome and is still read, skip it once it can be told apart
 async fn read_titles(browser: &mut BrowserManager) {
+    if browser.owns_obscura_process() {
+        return;
+    }
     let no_params = json!({});
     let request = browser.client.send_command_typed::<_, GetTargetsResult>(
         "Target.getTargets",
@@ -69,7 +76,7 @@ async fn read_titles(browser: &mut BrowserManager) {
         return;
     };
     for target in &targets.target_infos {
-        if should_track_target(target) && !target.title.is_empty() {
+        if should_track_target(target) {
             browser.update_page_target_info(target);
         }
     }
@@ -78,8 +85,9 @@ async fn read_titles(browser: &mut BrowserManager) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::actions::tests::mock_cdp;
+    use crate::native::actions::tests::{mock_cdp, silent_key_server};
     use crate::native::cdp::client::CdpClient;
+    use crate::native::sealed::tests::seal_here;
     use crate::native::stream::{IdleActivity, StreamServer};
     use std::sync::Arc;
     use tokio::sync::broadcast::Receiver;
@@ -147,11 +155,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn titles_are_read_once_a_second_and_an_empty_one_is_ignored() {
-        let answers = std::sync::Mutex::new(vec!["", "Own title"]);
+    async fn titles_are_read_once_a_second_and_a_cleared_one_is_sent() {
+        let answers = std::sync::Mutex::new(vec![
+            target("https://a.test/#next", ""),
+            target("https://a.test/", "Own title"),
+        ]);
         let (client, calls) = mock_cdp(move |_| {
-            let title = answers.lock().unwrap().pop().unwrap();
-            Ok(json!({ "targetInfos": [target("https://a.test/", title)] }))
+            let answer = answers.lock().unwrap().pop().unwrap();
+            Ok(json!({ "targetInfos": [answer] }))
         })
         .await;
         let (mut state, mut messages) = session(client, 1).await;
@@ -168,19 +179,38 @@ mod tests {
         let server = state.stream_server.clone().unwrap();
         server.sent.lock().await.titles_read = None;
         sync(&mut state).await;
-        assert_eq!(calls.lock().unwrap().len(), 2);
-        assert!(messages.is_empty(), "an empty title replaced the known one");
+        let tab = only_message(&mut messages);
+        assert_eq!(tab["title"], "");
+        assert_eq!(tab["url"], "https://a.test/#next");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_stale_title_obscura_reports_does_not_replace_the_known_one() {
+        use crate::native::browser::BrowserProcess;
+        use crate::native::cdp::obscura::ObscuraProcess;
+
+        let answer =
+            |_: &Value| Ok(json!({ "targetInfos": [target("https://a.test/", "Title at load")] }));
+        let (client, _) = mock_cdp(answer).await;
+        let (mut state, mut messages) = session(client, 1).await;
+        let (client, _) = mock_cdp(answer).await;
+        let child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let process = BrowserProcess::Obscura(ObscuraProcess::for_test(child, String::new()));
+        let mut browser = BrowserManager::for_test_with_process(client, String::new(), process);
+        browser.seed_page("S1");
+        state.browser = Some(browser);
+        change_tab(&mut state, "https://a.test/", "Title the script set");
+        sync(&mut state).await;
+        assert_eq!(only_message(&mut messages)["title"], "Title the script set");
     }
 
     #[tokio::test]
     async fn a_browser_that_does_not_answer_delays_the_tick_only_briefly() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        let mute = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let _ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            std::future::pending::<()>().await
-        });
+        let (url, _) = silent_key_server().await;
         let client = CdpClient::connect(&url).await.unwrap();
         let (mut state, mut messages) = session(client, 1).await;
         change_tab(&mut state, "https://a.test/", "A");
@@ -188,6 +218,39 @@ mod tests {
             .await
             .expect("the tick gives up long before the CDP command timeout");
         assert_eq!(only_message(&mut messages)["title"], "A");
-        mute.abort();
+    }
+
+    #[tokio::test]
+    async fn the_background_tick_sends_a_changed_list() {
+        let (client, _) = mock_cdp(|_| Ok(json!({ "targetInfos": [] }))).await;
+        let (mut state, mut messages) = session(client, 1).await;
+        change_tab(&mut state, "https://a.test/", "A");
+        let state = Arc::new(tokio::sync::Mutex::new(state));
+        assert!(crate::native::daemon::spawn_background_tick_if_idle(
+            state, 0
+        ));
+        let message = tokio::time::timeout(Duration::from_secs(5), messages.recv())
+            .await
+            .expect("the tick sent no list")
+            .unwrap();
+        assert!(message.contains("https://a.test/"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_sealed_value_is_hidden_and_does_not_make_the_list_look_new() {
+        seal_here("live S3cr3t");
+        let (client, _) = mock_cdp(|_| Ok(json!({ "targetInfos": [] }))).await;
+        let (mut state, mut messages) = session(client, 1).await;
+        change_tab(
+            &mut state,
+            "https://a.test/?p=live+S3cr3t",
+            "Hi live S3cr3t",
+        );
+        sync(&mut state).await;
+        let tab = only_message(&mut messages);
+        assert_eq!(tab["title"], "Hi [sealed]");
+        assert_eq!(tab["url"], "https://a.test/?p=[sealed]");
+        sync(&mut state).await;
+        assert!(messages.is_empty(), "an unchanged list was sent again");
     }
 }

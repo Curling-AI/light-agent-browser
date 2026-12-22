@@ -20043,6 +20043,51 @@ async fn e2e_stream_tabs_follow_the_page_between_commands() {
     server.abort();
 }
 
+/// Chrome titles a page that has no title with its address, decoded in part, so
+/// a form that puts the value in the address puts it in the title too.
+#[tokio::test]
+#[ignore]
+async fn e2e_stream_tabs_hide_a_sealed_value() {
+    let (guard, _dir) = binding_test_env();
+    guard.set("AGENT_BROWSER_SESSION", "e2e-stream-sealed-tabs");
+    let (page, server) = start_raw_http_server(html_response(
+        "<!doctype html><meta charset=utf-8><form action=/r><input id=pw name=p></form>",
+    ))
+    .await;
+    let state = Arc::new(tokio::sync::Mutex::new(DaemonState::new()));
+    let mut port = 0;
+    for cmd in [
+        json!({ "id": "1", "action": "stream_enable", "port": 0 }),
+        json!({ "id": "2", "action": "navigate", "url": format!("{page}/") }),
+        json!({ "id": "3", "action": "fill", "selector": "#pw", "value": "S3nhã a&b",
+            "sealed": true, "expectOrigin": page }),
+    ] {
+        let resp = execute_command(&cmd, &mut *state.lock().await).await;
+        assert_success(&resp);
+        port = get_data(&resp)["port"].as_u64().unwrap_or(port);
+    }
+    let connect = || async move {
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+            .await
+            .unwrap()
+            .0
+    };
+    let hidden = |tabs: &[Value]| {
+        assert!(!json!(tabs).to_string().contains("S3nh"), "{tabs:?}");
+        ["title", "url"]
+            .iter()
+            .all(|key| tabs[0][key].as_str().unwrap().ends_with("/r?p=[sealed]"))
+    };
+    let mut ws = connect().await;
+    run_in_page(&state, "document.forms[0].submit()").await;
+    tick_until_tabs(&state, &mut ws, "form sent", hidden).await;
+    tick_until_tabs(&state, &mut connect().await, "new client", hidden).await;
+
+    let close = json!({ "id": "99", "action": "close" });
+    assert_success(&execute_command(&close, &mut *state.lock().await).await);
+    server.abort();
+}
+
 // ---------------------------------------------------------------------------
 // Stream: a click is not queued behind a mouse sweep
 // ---------------------------------------------------------------------------

@@ -18,7 +18,7 @@ use crate::native::interaction::named_key_info;
 use super::http::handle_http_request;
 use super::origin::is_allowed_ws_upgrade;
 use super::FirefoxTabs;
-use super::{timestamp_ms, IdleActivity, StreamFrame};
+use super::{IdleActivity, StreamFrame};
 
 /// Highest per-client frame rate a client may request via the `config` message.
 const MAX_CONFIGURABLE_FPS: u32 = 120;
@@ -522,12 +522,7 @@ async fn handle_ws_client(
 
         let tabs = last_tabs.read().await;
         if !tabs.is_empty() {
-            let tabs_msg = json!({
-                "type": "tabs",
-                "tabs": *tabs,
-                "timestamp": timestamp_ms(),
-            });
-            let _ = ws_tx.send(Message::Text(tabs_msg.to_string())).await;
+            let _ = ws_tx.send(Message::Text(super::tabs_message(&tabs))).await;
         }
     }
 

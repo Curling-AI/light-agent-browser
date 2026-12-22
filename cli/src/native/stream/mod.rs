@@ -724,14 +724,9 @@ impl StreamServer {
     pub async fn broadcast_tabs(&self, tabs: &[Value]) {
         {
             let mut guard = self.last_tabs.write().await;
-            *guard = tabs.to_vec();
+            *guard = redacted_tabs(tabs);
         }
-        let msg = json!({
-            "type": "tabs",
-            "tabs": tabs,
-            "timestamp": timestamp_ms(),
-        });
-        let _ = self.frame_tx.send(msg.to_string());
+        let _ = self.frame_tx.send(tabs_message(tabs));
     }
 
     pub async fn bind_cdp_session_and_broadcast_tabs(
@@ -743,23 +738,37 @@ impl StreamServer {
         let mut tabs_guard = self.last_tabs.write().await;
         let session_changed = *session_guard != session_id;
         *session_guard = session_id;
-        *tabs_guard = tabs.to_vec();
+        *tabs_guard = redacted_tabs(tabs);
         self.sent.lock().await.tabs = tabs.to_vec();
         // New WebSocket clients seed themselves from the frame watch before
         // they notify the CDP loop. Never let that seed belong to another tab.
         if session_changed {
             self.frame_watch.send_replace(None);
         }
-        let msg = json!({
-            "type": "tabs",
-            "tabs": tabs,
-            "timestamp": timestamp_ms(),
-        });
-        let _ = self.frame_tx.send(msg.to_string());
+        let _ = self.frame_tx.send(tabs_message(tabs));
         drop(tabs_guard);
         drop(session_guard);
         self.client_notify.notify_one();
     }
+}
+
+/// Fork: `tabs` without the sealed values a title or an address holds
+/// (sealed.rs). `last_tabs` is redacted when it is stored, since a value is
+/// forgotten when the browser closes, and again when it is served, since a value
+/// may be sealed after the list was stored.
+pub(super) fn redacted_tabs(tabs: &[Value]) -> Vec<Value> {
+    let mut tabs = tabs.to_vec();
+    tabs.iter_mut().for_each(crate::native::sealed::redact_tree);
+    tabs
+}
+
+fn tabs_message(tabs: &[Value]) -> String {
+    json!({
+        "type": "tabs",
+        "tabs": redacted_tabs(tabs),
+        "timestamp": timestamp_ms(),
+    })
+    .to_string()
 }
 
 pub(crate) fn timestamp_ms() -> u64 {
@@ -1002,6 +1011,70 @@ mod tests {
             Some("unchanged")
         );
         assert!(server.frame_watch.borrow().is_some());
+        server.shutdown().await;
+    }
+
+    /// One thread, so the server sees the values this test seals.
+    #[tokio::test]
+    async fn sealed_values_stay_out_of_the_stored_tab_list() {
+        use crate::native::sealed::tests::{seal_here, SEALED_HERE};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let idle = Arc::new(IdleActivity::new());
+        let (server, _slot) = StreamServer::start_without_client(0, "sealed".into(), true, idle)
+            .await
+            .unwrap();
+        let mut messages = server.frame_tx.subscribe();
+        let port = server.port();
+        let served = || async move {
+            let mut ws = connect_client(port).await;
+            let mut greeting = String::new();
+            while !greeting.contains(r#""type":"tabs""#) {
+                greeting = ws
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_text()
+                    .unwrap()
+                    .to_string();
+            }
+            let mut http = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let request = format!("GET /api/tabs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+            http.write_all(request.as_bytes()).await.unwrap();
+            let mut api = String::new();
+            http.read_to_string(&mut api).await.unwrap();
+            assert!(api.contains("tabId"), "{api}");
+            greeting + &api
+        };
+        let tabs = [json!({ "tabId": "t1", "title": "Hi kept S3cr3t",
+            "url": "https://a.test/?p=kept%20S3cr3t" })];
+
+        // Sealed after the list was stored.
+        server.broadcast_tabs(&tabs).await;
+        assert!(messages.recv().await.unwrap().contains("S3cr3t"));
+        seal_here("kept S3cr3t");
+        let seen = served().await;
+        assert!(!seen.contains("S3cr3t"), "{seen}");
+
+        // Forgotten after the list was stored, as when the browser closes.
+        for bind in [false, true] {
+            if bind {
+                server
+                    .bind_cdp_session_and_broadcast_tabs(None, &tabs)
+                    .await;
+            } else {
+                server.broadcast_tabs(&tabs).await;
+            }
+            let sent = messages.recv().await.unwrap();
+            assert!(!sent.contains("S3cr3t"), "{sent}");
+            SEALED_HERE.take();
+            let seen = served().await;
+            assert!(!seen.contains("S3cr3t"), "{seen}");
+            seal_here("kept S3cr3t");
+        }
         server.shutdown().await;
     }
 

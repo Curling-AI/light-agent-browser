@@ -235,7 +235,7 @@ pub(super) async fn handle_http_request(
         (
             "200 OK",
             "application/json; charset=utf-8",
-            serde_json::to_string(&tabs)
+            serde_json::to_string(&super::redacted_tabs(&tabs))
                 .unwrap_or_else(|_| "[]".to_string())
                 .into_bytes(),
         )

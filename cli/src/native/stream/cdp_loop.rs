@@ -64,6 +64,8 @@ async fn publish_url(
     if !session_matches(active_session.as_deref(), event_session_id) {
         return;
     }
+    // Fork: neither the message nor the cached tab carries a sealed value.
+    let url = crate::native::sealed::redact_str(url);
     {
         let mut tabs = last_tabs.write().await;
         for tab in tabs.iter_mut() {
@@ -983,6 +985,30 @@ mod tests {
         assert_eq!(frame_timestamp_ms(Some(&json!({}))), 0);
         assert_eq!(frame_timestamp_ms(Some(&json!({ "timestamp": 0 }))), 0);
         assert_eq!(frame_timestamp_ms(Some(&json!({ "timestamp": "nope" }))), 0);
+    }
+
+    #[tokio::test]
+    async fn a_sealed_value_stays_out_of_the_url_message_and_the_cached_tab() {
+        crate::native::sealed::tests::seal_here("loop S3cr3t");
+        let mut harness = start_loop(Some("S-ACTIVE"), "F-MAIN").await;
+        next_message_of_type(&mut harness.messages, "status").await;
+        harness
+            .events
+            .send(json!({
+                "method": "Page.navigatedWithinDocument",
+                "sessionId": "S-ACTIVE",
+                "params": {
+                    "frameId": "F-MAIN",
+                    "url": "https://active.test/#loop%20S3cr3t",
+                    "navigationType": "fragment"
+                }
+            }))
+            .unwrap();
+        let message = next_message_of_type(&mut harness.messages, "url").await;
+        assert_eq!(message["url"], "https://active.test/#[sealed]");
+        assert_eq!(harness.last_tabs.read().await[0]["url"], message["url"]);
+        harness.shutdown.send(true).unwrap();
+        harness.task.await.unwrap();
     }
 
     #[tokio::test]

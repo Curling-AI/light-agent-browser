@@ -105,6 +105,60 @@ On Chrome, the server sends URL updates for full-document, History API, and frag
 
 Navigation inside child frames or background tabs does not emit a URL message or replace the active tab's cached URL.
 
+### Tab messages
+
+The current tab list, sent on connect when tabs are known:
+
+```json
+{
+  "type": "tabs",
+  "tabs": [
+    {
+      "tabId": "t1",
+      "targetId": "69DE4A7C0B1F4E0E9D3A5C2B8F6071D4",
+      "label": null,
+      "title": "Dashboard",
+      "url": "https://example.com/dashboard",
+      "type": "page",
+      "active": true,
+      "keep": "throttled"
+    }
+  ],
+  "timestamp": 1785038682238
+}
+```
+
+The browser decides when else the list is sent:
+
+<table>
+  <thead>
+    <tr>
+      <th>Browser</th>
+      <th>When the list is sent</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Chrome, Lightpanda, and other CDP browsers</td>
+      <td>At the end of every command, and on change between commands. A popup, a navigation, a closed tab, or a new title arrives within about a second without a command. A change made while a command runs is sent when that command ends.</td>
+    </tr>
+    <tr>
+      <td>Obscura</td>
+      <td>As other CDP browsers, except that a title a script sets is not reported. The list keeps the title the page loaded with until a command switches to that tab.</td>
+    </tr>
+    <tr>
+      <td>Firefox</td>
+      <td>About once a second while a client is connected, even if nothing changed, and after every command.</td>
+    </tr>
+    <tr>
+      <td>WebDriver sessions (Safari, iOS)</td>
+      <td>The tabs are not reported.</td>
+    </tr>
+  </tbody>
+</table>
+
+In tab and URL messages, `[sealed]` replaces a value filled with `fill --sealed`.
+
 ### Status messages
 
 Connection and screencast status:
