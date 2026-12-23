@@ -26938,9 +26938,14 @@ pub(crate) mod tests {
         .await;
         let (_env, mut state, server) = screencast_state(client).await;
         let _viewer = watch_stream(&server).await;
-        while !server.has_clients().await {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        let connected = async {
+            while !server.has_clients().await {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let limit = std::time::Duration::from_secs(5);
+        let connected = tokio::time::timeout(limit, connected).await;
+        connected.expect("the viewer did not connect");
         let png = json!({ "format": "png" });
         // Refused before the loop has the browser, and while it retries.
         for _ in 0..2 {

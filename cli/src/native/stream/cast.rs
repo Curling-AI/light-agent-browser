@@ -159,20 +159,14 @@ impl Pacer {
         self.due = Some(self.started + Duration::from_secs(1) / fps);
     }
 
-    /// Ends the pause: the clients changed what they want. A start that waits for
-    /// its first frame stays. A client that keeps changing its cap would repeat it
-    /// before every frame, and nobody would receive one.
-    pub(super) fn demand_changed(&mut self) {
-        if self.paused {
-            self.hurry();
-        }
-    }
-
-    /// Sends the pending start now: a new page may have replaced the one Chrome
-    /// refused to capture.
+    /// Sends the next start now, after a pause or a refused one: the clients changed
+    /// what they want, or a new page replaced the one Chrome refused to capture. An
+    /// accepted start that waits for its first frame stays. Changes or navigations
+    /// that keep coming would repeat it before every frame, and nobody would
+    /// receive one.
     pub(super) fn hurry(&mut self) {
-        self.refused = REFUSED;
-        if self.due.is_some() {
+        if self.due.is_some() && (self.paused || !self.accepted) {
+            self.refused = REFUSED;
             self.due = Some(Instant::now());
         }
     }
