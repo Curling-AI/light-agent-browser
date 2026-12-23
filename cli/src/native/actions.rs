@@ -26772,22 +26772,10 @@ pub(crate) mod tests {
         server.shutdown().await;
     }
 
-    fn mock_page(tab_id: u32) -> crate::native::browser::PageInfo {
-        crate::native::browser::PageInfo {
-            tab_id,
-            label: None,
-            target_id: format!("page-{tab_id}"),
-            session_id: format!("sess-{tab_id}"),
-            url: "https://example.test/".to_string(),
-            title: String::new(),
-            target_type: "page".to_string(),
-        }
-    }
-
     /// A page behind a mock browser, with a running stream server.
     async fn screencast_state(client: CdpClient) -> (IsolatedEnv, DaemonState, Arc<StreamServer>) {
         let mut mgr = BrowserManager::for_test(client, "ws://mock".to_string());
-        mgr.add_page(mock_page(1));
+        mgr.seed_page("sess-1");
         let (env, mut state) = isolated_state();
         state.browser = Some(mgr);
         let activity = Arc::new(IdleActivity::new());
@@ -27014,7 +27002,8 @@ pub(crate) mod tests {
         for (started, next) in [(1, 2), (2, 3)] {
             let start = json!({});
             handle_screencast_start(&start, &mut state).await.unwrap();
-            state.browser.as_mut().unwrap().add_page(mock_page(next));
+            let browser = state.browser.as_mut().unwrap();
+            browser.seed_page(&format!("sess-{next}"));
             let again = handle_screencast_start(&start, &mut state).await;
             assert_eq!(again.unwrap_err(), "Screencast already active");
             if started == 1 {

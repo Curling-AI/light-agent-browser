@@ -94,8 +94,8 @@ fn parse_quality(value: &str) -> Option<i32> {
 }
 
 /// CDP types dimensions as signed, so a value past i32::MAX makes it reject the
-/// whole command. The caller discards that error, so the stream would stop with
-/// no frames and no signal.
+/// whole command. The value would stay the same in every retry, so no frame would
+/// ever arrive.
 fn parse_dimension(value: &str) -> Option<u32> {
     let dimension = value.trim().parse::<u32>().ok()?;
     (dimension > 0 && dimension <= i32::MAX as u32).then_some(dimension)
