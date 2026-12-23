@@ -35,8 +35,8 @@ use crate::session_settings::IdleTimeout;
 /// a daemon-wide switch would leave connected clients decoding blind, and png
 /// measures about 3x larger.
 ///
-/// Not an invariant, though. `screencast_start` reconfigures the same shared
-/// screencast, so an explicit png request does reach stream clients mid-flight.
+/// Not an invariant, though. An explicit `screencast_start` feeds the stream
+/// clients with its own format while it runs, so png can reach them mid-flight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreencastConfig {
     pub quality: i32,
@@ -417,6 +417,7 @@ impl StreamServer {
 
     /// Override the cached screencast state for explicit CLI start/stop commands.
     pub async fn set_screencasting(&self, active: bool) {
+        self.cast.explicit.store(active, Ordering::SeqCst);
         let mut guard = self.screencasting.lock().await;
         *guard = active;
     }
@@ -1302,6 +1303,42 @@ mod tests {
             "first frame waited {:?} on a send that never happened",
             waited
         );
+
+        server.shutdown().await;
+    }
+
+    /// The capture follows the cap of each connection for as long as it lasts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_max_fps_reaches_the_capture() {
+        async fn expect_fps(server: &StreamServer, expected: Option<u32>) {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while server.cast.fps() != expected && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(server.cast.fps(), expected);
+        }
+        let (server, _slot) = StreamServer::start_without_client(
+            0,
+            "t13".to_string(),
+            true,
+            Arc::new(IdleActivity::new()),
+        )
+        .await
+        .expect("server start");
+
+        let _slow = connect_client_to(server.port(), "/?maxFps=5").await;
+        expect_fps(&server, Some(5)).await;
+        let mut fast = connect_client_to(server.port(), "/?maxFps=10").await;
+        expect_fps(&server, Some(10)).await;
+        for (config, fps) in [
+            (r#"{"type":"config","maxFps":20}"#, Some(20)),
+            (r#"{"type":"config","maxFps":0}"#, None),
+        ] {
+            fast.send(Message::Text(config.to_string())).await.unwrap();
+            expect_fps(&server, fps).await;
+        }
+        drop(fast);
+        expect_fps(&server, Some(5)).await;
 
         server.shutdown().await;
     }

@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use futures_util::FutureExt;
 use tokio::sync::{broadcast, watch, Mutex, RwLock};
 
 use crate::native::cdp::client::CdpClient;
@@ -92,7 +92,7 @@ struct CarriedEvents {
 /// Frames queued while stopping belong to the old screencast. Discard them
 /// after the stop attempt while retaining navigation and runtime events that
 /// must survive the restart.
-fn preserve_queued_non_frame_events(
+pub(super) fn preserve_queued_non_frame_events(
     receiver: &mut broadcast::Receiver<CdpEvent>,
     queued: &mut VecDeque<CdpEvent>,
 ) {
@@ -223,24 +223,28 @@ pub(super) async fn cdp_event_loop(
                 });
                 let _ = frame_tx.send(status.to_string());
 
-                let frame_tree_seed = seed_main_frame_id(
+                // On a task of its own: a future of this loop stops while an arm
+                // below runs. Stopped with the send lock of the client in hand,
+                // it would block an arm that sends, and every other command.
+                let mut frame_tree_seed = tokio::task::JoinSet::new();
+                frame_tree_seed.spawn(seed_main_frame_id(
                     Arc::clone(&client_arc),
                     session_id.clone(),
                     std::time::Duration::ZERO,
                     supports_same_document_navigation,
-                )
-                .fuse();
-                tokio::pin!(frame_tree_seed);
+                ));
                 let mut seed_in_flight = supports_same_document_navigation;
                 let mut active_main_frame_id = None;
                 let mut pending_same_document = VecDeque::<(Option<String>, String, String)>::new();
+                let mut demand = (count, cast.fps());
 
                 loop {
                     tokio::select! {
                         biased;
 
-                        seeded_frame_id = &mut frame_tree_seed => {
+                        Some(seeded) = frame_tree_seed.join_next() => {
                             seed_in_flight = false;
+                            let seeded_frame_id = seeded.ok().flatten();
                             if active_main_frame_id.is_none() {
                                 active_main_frame_id = seeded_frame_id;
                             }
@@ -260,15 +264,12 @@ pub(super) async fn cdp_event_loop(
                                     }
                                 }
                             } else if !pending_same_document.is_empty() {
-                                frame_tree_seed.set(
-                                    seed_main_frame_id(
-                                        Arc::clone(&client_arc),
-                                        session_id.clone(),
-                                        std::time::Duration::from_millis(250),
-                                        true,
-                                    )
-                                    .fuse(),
-                                );
+                                frame_tree_seed.spawn(seed_main_frame_id(
+                                    Arc::clone(&client_arc),
+                                    session_id.clone(),
+                                    std::time::Duration::from_millis(250),
+                                    true,
+                                ));
                                 seed_in_flight = true;
                             }
                         }
@@ -339,9 +340,13 @@ pub(super) async fn cdp_event_loop(
                                 client_notify.notify_one();
                                 break;
                             }
-                            pacer.hurry();
+                            // Every command notifies, so only a change ends a pause.
+                            let new_demand = (count, cast.fps());
+                            if std::mem::replace(&mut demand, new_demand) != new_demand {
+                                pacer.hurry();
+                            }
                         }
-                        _ = pacer.due() => pacer.resume().await,
+                        _ = pacer.due() => pacer.resume(&mut event_rx, &mut queued_events).await,
                         event = async {
                             match queued_events.pop_front() {
                                 Some(event) => Ok(event),
@@ -401,15 +406,12 @@ pub(super) async fn cdp_event_loop(
                                                             url.to_string(),
                                                         ));
                                                     if !seed_in_flight {
-                                                        frame_tree_seed.set(
-                                                            seed_main_frame_id(
-                                                                Arc::clone(&client_arc),
-                                                                session_id.clone(),
-                                                                std::time::Duration::ZERO,
-                                                                true,
-                                                            )
-                                                            .fuse(),
-                                                        );
+                                                        frame_tree_seed.spawn(seed_main_frame_id(
+                                                            Arc::clone(&client_arc),
+                                                            session_id.clone(),
+                                                            std::time::Duration::ZERO,
+                                                            true,
+                                                        ));
                                                         seed_in_flight = true;
                                                     }
                                                 } else if Some(frame_id)
@@ -508,7 +510,8 @@ pub(super) async fn cdp_event_loop(
                                                 },
                                             )));
                                             drop((active_vh, active_vw, active_session, active_client));
-                                            pacer.after_frame(data).await;
+                                            let id = evt.params.get("sessionId").and_then(|v| v.as_i64());
+                                            pacer.after_frame(data, id).await;
                                         }
                                     } else if evt.method == "Runtime.consoleAPICalled" {
                                         let level = evt.params.get("type")
@@ -553,6 +556,8 @@ pub(super) async fn cdp_event_loop(
                         }
                     }
                 }
+                // Leaving the loop ended any explicit screencast as well.
+                cast.explicit.store(false, Ordering::SeqCst);
             } else {
                 carried_events = None;
                 drop(guard);
@@ -569,6 +574,7 @@ pub(super) async fn cdp_event_loop(
                 }
                 let mut sc = screencasting.lock().await;
                 *sc = false;
+                cast.explicit.store(false, Ordering::SeqCst);
             }
             drop(guard);
         }
@@ -1532,6 +1538,11 @@ mod tests {
         panic!("expected {expected:?}, got {casts:?}");
     }
 
+    /// Lets the loop finish with a frame it has already published.
+    async fn settle() {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
     fn navigate(harness: &LoopHarness, session_id: &str) {
         let event = json!({
             "method": "Page.frameNavigated",
@@ -1578,34 +1589,151 @@ mod tests {
         let hurried = tokio::time::Instant::now();
         harness.client_notify.notify_one();
         expect_casts(&harness, &[START, STOP, START, STOP, START]).await;
+        // Every command notifies. Without a change, that start is not repeated.
+        harness.client_notify.notify_one();
+        settle().await;
+        expect_casts(&harness, &[START, STOP, START, STOP, START]).await;
         assert!(hurried.elapsed() < std::time::Duration::from_millis(500));
 
-        // Chrome refused that start, because the page was being replaced.
-        navigate(&harness, "S-1");
+        // Another client does, even with the same cap.
+        *harness.client_count.lock().await = 2;
+        harness.client_notify.notify_one();
         let mut casts = vec![START, STOP, START, STOP, START, STOP, START];
+        expect_casts(&harness, &casts).await;
+
+        // A new page ends the wait for the first frame.
+        navigate(&harness, "S-1");
+        casts.extend([STOP, START]);
         expect_casts(&harness, &casts).await;
         assert!(hurried.elapsed() < std::time::Duration::from_millis(500));
 
-        // Refused again, and no event tells.
+        // No frame, and no event. One of the capture that the pause ended does
+        // not count as an answer.
+        publish_frame_and_wait(&mut harness, "S-1", 2, "b").await;
+        settle().await;
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(5)).await;
         tokio::time::resume();
         casts.extend([STOP, START]);
         expect_casts(&harness, &casts).await;
+
+        // An explicit screencast is neither replaced after a pause nor paused.
+        publish_frame_and_wait(&mut harness, "S-1", 3, "c").await;
+        casts.push(STOP);
+        expect_casts(&harness, &casts).await;
+        harness.cast.explicit.store(true, Ordering::SeqCst);
+        harness.client_notify.notify_one();
+        settle().await;
+        publish_frame_and_wait(&mut harness, "S-1", 4, "d").await;
+        settle().await;
+        expect_casts(&harness, &casts).await;
         stop_loop(harness).await;
     }
 
     #[tokio::test]
-    async fn test_refused_first_start_is_repeated_on_the_new_page() {
-        let mut harness = start_loop(Some("S-REFUSED"), "F-MAIN").await;
-        next_message_of_type(&mut harness.messages, "status").await;
+    async fn test_repeated_start_drops_the_frames_of_the_one_before() {
+        // The browser sends both events before it answers the stop.
+        let (client, browser, methods) =
+            mock_cdp_with_rebind_events("F-MAIN", std::time::Duration::ZERO, 2).await;
+        let mut events = client.subscribe();
+        let mut queued = VecDeque::new();
+        let cast = Arc::new(CastDemands::default());
+        let mut pacer = Pacer::new(client, None, json!({}), cast, Arc::new(Mutex::new(true)));
+        let answer = async {
+            settle().await;
+            for method in ["Page.screencastFrame", "Page.frameNavigated"] {
+                browser
+                    .send(json!({ "method": method, "params": {} }))
+                    .unwrap();
+            }
+        };
+        tokio::join!(pacer.resume(&mut events, &mut queued), answer);
+        settle().await;
+        assert!(events.is_empty(), "an old frame would answer the new start");
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].method, "Page.frameNavigated");
+        let mut casts = methods.lock().await.clone();
+        casts.retain(|method| method.contains("Screencast "));
+        let expected = ["Page.stopScreencast null", "Page.startScreencast null"];
+        assert_eq!(casts, expected);
+    }
+
+    #[tokio::test]
+    async fn test_explicit_start_during_after_frame_is_not_stopped() {
+        let (client, _events, methods) = mock_cdp("F-MAIN").await;
+        let cast = Arc::new(CastDemands::default());
+        let _demand = cast.register(5);
+        let active = Arc::new(Mutex::new(false));
+        let mut pacer = Pacer::new(client, None, json!({}), cast.clone(), active.clone());
+        let mut guard = active.lock().await;
+        let frame = tokio::spawn(async move { pacer.after_frame("a", Some(1)).await });
+        settle().await;
+        cast.explicit.store(true, Ordering::SeqCst);
+        *guard = true;
+        drop(guard);
+        frame.await.unwrap();
+        settle().await;
+        let sent = methods.lock().await.clone();
+        assert!(sent.is_empty(), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn test_explicit_screencast_survives_a_client_that_connects() {
+        // Set before the loop, which shares this thread, runs for the first time.
+        let harness = start_loop(Some("S-REFUSED"), "F-MAIN").await;
+        harness.cast.explicit.store(true, Ordering::SeqCst);
+        settle().await;
         navigate(&harness, "S-REFUSED");
+        settle().await;
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(6)).await;
+        tokio::time::resume();
+        settle().await;
+        expect_casts(&harness, &[r#"Page.startScreencast "S-REFUSED""#]).await;
+        harness.task.abort();
+    }
+
+    /// The frame tree request and the repeated start wait for the same lock.
+    #[tokio::test]
+    async fn test_repeated_start_does_not_block_the_connection() {
+        let (client, events, methods) = mock_cdp("F-MAIN").await;
+        let held = client.hold_sends().await;
+        let mut harness =
+            start_loop_with_client(Some("S-REFUSED"), client.clone(), events, methods).await;
+        settle().await;
+        // Queued behind the first start and ahead of the frame tree request.
+        let next = client.hold_sends();
+        tokio::pin!(next);
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(held);
+        let held = next.await;
+        next_message_of_type(&mut harness.messages, "status").await;
+        settle().await;
+        navigate(&harness, "S-REFUSED");
+        settle().await;
+        drop(held);
         let start = r#"Page.startScreencast "S-REFUSED""#;
-        let casts = [start, r#"Page.stopScreencast "S-REFUSED""#, start];
-        // Sooner than the 5 s of the blind retry.
+        let stop = r#"Page.stopScreencast "S-REFUSED""#;
+        expect_casts(&harness, &[start, stop, start]).await;
+        harness.task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_refused_start_is_repeated_until_accepted() {
+        let mut harness = start_loop(Some("S-1"), "F-MAIN").await;
+        next_message_of_type(&mut harness.messages, "status").await;
+        // The tab switch ends this one, so it must not hold back the retry.
+        harness.cast.explicit.store(true, Ordering::SeqCst);
+        *harness.cdp_session_id.write().await = Some("S-REFUSED".to_string());
+        harness.client_notify.notify_one();
+        next_message_of_type(&mut harness.messages, "status").await;
+        let start = r#"Page.startScreencast "S-REFUSED""#;
+        let stop = r#"Page.stopScreencast "S-REFUSED""#;
+        let casts = [START, STOP, start, stop, start, stop, start];
+        // No event tells that Chrome accepts again. Sooner than `NO_FRAME`.
         let limit = std::time::Duration::from_secs(3);
         let repeated = tokio::time::timeout(limit, expect_casts(&harness, &casts)).await;
-        assert!(repeated.is_ok(), "the first start was not repeated");
+        assert!(repeated.is_ok(), "the start was not repeated");
         harness.task.abort();
     }
 

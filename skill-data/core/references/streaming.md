@@ -33,7 +33,7 @@ Frame encoding is daemon-wide, read once at startup:
 | `AGENT_BROWSER_STREAM_MAX_WIDTH` | the viewport | caps the frame, does not resize the page |
 | `AGENT_BROWSER_STREAM_MAX_HEIGHT` | the viewport | same |
 
-The live stream requests jpeg, since a `frame` message carries no format field. An explicit `screencast_start` reconfigures the same underlying screencast, so a client can still see the format change mid-stream; sniff the bytes rather than assuming. Measured on a busy page at 1280x720: quality 80 gives ~54 KB per frame, quality 20 gives ~25 KB, and quality 20 at 640x360 gives ~9 KB. An unusable value leaves the default.
+The live stream requests jpeg, since a `frame` message carries no format field. While an explicit `screencast_start` runs, clients receive its frames, so a client can still see the format change mid-stream; sniff the bytes rather than assuming. Measured on a busy page at 1280x720: quality 80 gives ~54 KB per frame, quality 20 gives ~25 KB, and quality 20 at 640x360 gives ~9 KB. An unusable value leaves the default.
 
 Read the port from `stream status --json` rather than assuming one; the OS-assigned default changes per daemon.
 
@@ -86,7 +86,7 @@ Input dispatches to the browser on a task of its own, separate from frame delive
 
 `config` sets a per-client frame cap: 1 to 120, or `0` for uncapped (the default). It takes effect immediately, including when it loosens the cap. Each client's cap is its own; other connected clients are unaffected. A value above 120 is clamped to 120; a negative or non-numeric value is ignored, leaving the current cap in place. Neither rejects the connection.
 
-On Chrome, a cap also lowers the browser's CPU use when every connected client sets one between 1 and 30. The server then pauses the capture between frames and follows the highest cap, so the most demanding client still gets its rate. One client that is uncapped or above 30 returns the capture to full rate for as long as it stays connected. The last change on the page always arrives, including a change made during a pause, and the status message keeps `screencasting: true` throughout. While the server paces the capture this way, `screencast_start` fails with `Screencast already active`. With no clients connected, the server stops the capture that feeds the stream.
+On Chrome, a cap also lowers the browser's CPU use when every connected client sets one between 1 and 30. The server then pauses the capture between frames and follows the highest cap. On a remote browser, each pause adds a round trip, so the real rate falls below the cap. One client that is uncapped or above 30 returns the capture to full rate for as long as it stays connected. A change made during a pause arrives when the capture starts again. If Chrome refuses that start, for example while it replaces the page, the server repeats it until Chrome accepts, so the change can arrive late. The status message keeps `screencasting: true` throughout. While the server paces the capture this way, `screencast_start` fails with `Screencast already active`. While an explicit screencast runs next to a connected client, the server does not pause it or change its format. A viewport change or a tab switch replaces it with the capture of the stream. With no clients connected, the server stops the capture that feeds the stream.
 
 Both settings can also be declared on the URL, which is the only way to have them cover the connection's opening frame: `ws://127.0.0.1:<port>/?pacing=ack&maxFps=10`. A `config` message sent after connecting still wins.
 

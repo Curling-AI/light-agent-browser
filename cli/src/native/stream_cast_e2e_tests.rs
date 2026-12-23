@@ -43,13 +43,15 @@ async fn expect_last_color(ws: &mut Socket, want: [u8; 3], case: &str) {
     assert!(close, "{case}: got {got:?}, want {want:?}");
 }
 
-/// How many frames Chrome captures in a second, delivered to a client or not.
-async fn captured(state: &DaemonState) -> usize {
+/// The images Chrome captures in a second, delivered to a client or not.
+async fn captured(state: &DaemonState) -> Vec<String> {
     let mut events = state.browser.as_ref().unwrap().client.subscribe();
     let deadline = Instant::now() + Duration::from_secs(1);
-    let mut frames = 0;
+    let mut frames = Vec::new();
     while let Ok(Ok(event)) = timeout_at(deadline, events.recv()).await {
-        frames += usize::from(event.method == "Page.screencastFrame");
+        if event.method == "Page.screencastFrame" {
+            frames.push(event.params["data"].as_str().unwrap().to_string());
+        }
     }
     frames
 }
@@ -85,22 +87,39 @@ async fn e2e_stream_cast_keeps_the_last_change_and_stops_without_clients() {
     let animate = "window.i = 0; window.t = setInterval(() =>
         document.body.style.background = `hsl(${i++ * 7 % 360},80%,50%)`, 16); 0";
     eval(&mut state, animate).await;
-    let capped = captured(&state).await;
+    let capped = captured(&state).await.len();
     let start = json!({ "id": "1", "action": "screencast_start" });
     let refused = execute_command(&start, &mut state).await;
     assert_eq!(refused["error"], "Screencast already active");
     let uncap = json!({ "type": "config", "maxFps": 0 }).to_string();
     ws.send(uncap.into()).await.unwrap();
-    let uncapped = captured(&state).await;
+    let uncapped = captured(&state).await.len();
     assert!(capped > 1 && capped * 2 < uncapped, "{capped}, {uncapped}");
     ws.close(None).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(captured(&state).await, 0, "nobody is watching");
+    assert_eq!(captured(&state).await.len(), 0, "nobody is watching");
 
     let still = "clearInterval(t); document.body.style.background = 'rgb(20,90,200)'; 0";
     eval(&mut state, still).await;
     let (mut ws, _) = connect_async(&url).await.unwrap();
     expect_last_color(&mut ws, [20, 90, 200], "reconnected to a still page").await;
+
+    // The stream ends an explicit screencast that nobody watches, and the next
+    // client is paced again. One started next to a client keeps its format.
+    ws.close(None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let start = json!({ "action": "screencast_start", "format": "png" });
+    run(&mut state, start.clone()).await;
+    let (_ws, _) = connect_async(&url).await.unwrap();
+    eval(&mut state, animate).await;
+    let paced = captured(&state).await.len();
+    assert!(paced > 1 && paced * 2 < uncapped, "{paced}, {uncapped}");
+    run(&mut state, json!({ "action": "screencast_stop" })).await;
+    assert_eq!(captured(&state).await.len(), 0, "explicitly stopped");
+    run(&mut state, start).await;
+    let explicit = captured(&state).await;
+    assert!(explicit.len() > capped * 2, "paused: {}", explicit.len());
+    assert!(explicit.iter().all(|image| image.starts_with("iVBOR")));
     run(&mut state, json!({ "action": "close" })).await;
     let _ = std::fs::remove_dir_all(&dir);
 }

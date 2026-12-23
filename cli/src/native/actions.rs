@@ -16499,11 +16499,19 @@ async fn handle_screencast_stop(state: &mut DaemonState) -> Result<Value, String
         return Err("No screencast active".to_string());
     }
 
-    stream::stop_screencast(&mgr.client, session_id).await?;
+    // Before the stop, so a capture paused between frames does not start again.
+    if let Some(ref server) = state.stream_server {
+        server.set_screencasting(false).await;
+    }
+    if let Err(error) = stream::stop_screencast(&mgr.client, session_id).await {
+        if let Some(ref server) = state.stream_server {
+            server.set_screencasting(true).await;
+        }
+        return Err(error);
+    }
     state.screencasting = false;
 
     if let Some(ref server) = state.stream_server {
-        server.set_screencasting(false).await;
         let (vw, vh) = server.viewport().await;
         server
             .broadcast_status(true, false, vw, vh, &state.engine)
@@ -26723,6 +26731,39 @@ pub(crate) mod tests {
         assert!(event["params"].get("capabilities").is_none());
         assert!(!event.to_string().contains("private-input"));
         drop(ws);
+        server.shutdown().await;
+    }
+
+    /// The capture is still on, so the stream must not say or act otherwise.
+    #[tokio::test]
+    async fn a_failed_screencast_stop_leaves_the_stream_as_it_was() {
+        let (client, _) = mock_cdp(|command| match command["method"].as_str() {
+            Some("Page.stopScreencast") => Err("refused".to_string()),
+            _ => Ok(json!({})),
+        })
+        .await;
+        let mut mgr = BrowserManager::for_test(client, "ws://mock".to_string());
+        mgr.add_page(crate::native::browser::PageInfo {
+            tab_id: 1,
+            label: None,
+            target_id: "page-1".to_string(),
+            session_id: "sess-1".to_string(),
+            url: "https://example.test/".to_string(),
+            title: String::new(),
+            target_type: "page".to_string(),
+        });
+        let (_env, mut state) = isolated_state();
+        state.browser = Some(mgr);
+        let activity = Arc::new(IdleActivity::new());
+        let server = StreamServer::start_without_client(0, "stop".into(), true, activity);
+        let server = Arc::new(server.await.unwrap().0);
+        state.stream_server = Some(Arc::clone(&server));
+        handle_screencast_start(&json!({}), &mut state)
+            .await
+            .unwrap();
+
+        assert!(handle_screencast_stop(&mut state).await.is_err());
+        assert!(state.screencasting && server.is_screencasting().await);
         server.shutdown().await;
     }
 

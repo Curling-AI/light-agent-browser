@@ -8,22 +8,28 @@
 //! falls in a pause still arrives. If that frame equals the last one, the page is
 //! still and the screencast stays on, waiting for the next change.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, Mutex};
 use tokio::time::Instant;
 
+use super::cdp_loop::preserve_queued_non_frame_events;
 use crate::native::cdp::client::CdpClient;
+use crate::native::cdp::types::CdpEvent;
 
 /// Above this rate the pause is too short to pay off.
 const MAX_PAUSED_FPS: u32 = 30;
 
-/// Wait before repeating a start. Commands are written without waiting for the
-/// reply, so a start that brings no frame is how a refused stop or start shows.
-const RETRY: Duration = Duration::from_secs(5);
+/// Wait before repeating a start that Chrome refused. It does that for a moment
+/// while it replaces the page.
+const REFUSED: Duration = Duration::from_millis(250);
+
+/// Wait before repeating a start that brought no frame.
+const NO_FRAME: Duration = Duration::from_secs(5);
 
 /// What the stream clients want from the screencast.
 #[derive(Default)]
@@ -31,6 +37,9 @@ pub(crate) struct CastDemands {
     /// One `maxFps` per connection. The connection owns it, so an aborted one
     /// withdraws its demand too.
     clients: std::sync::Mutex<Vec<Weak<AtomicU32>>>,
+    /// An explicit `screencast_start` owns the capture, with its own format and
+    /// size, until the CDP loop starts one again.
+    pub(super) explicit: AtomicBool,
 }
 
 impl CastDemands {
@@ -44,6 +53,9 @@ impl CastDemands {
 
     /// The rate that satisfies every client, or `None` to never pause.
     pub(crate) fn fps(&self) -> Option<u32> {
+        if self.explicit.load(Ordering::SeqCst) {
+            return None;
+        }
         let clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         let caps = clients.iter().filter_map(Weak::upgrade);
         caps.map(|cap| match cap.load(Ordering::SeqCst) {
@@ -69,6 +81,9 @@ pub(super) struct Pacer {
     /// When to send the next start.
     due: Option<Instant>,
     last: String,
+    /// `sessionId` of the screencast the last pause ended. Chrome gives each one
+    /// a new id.
+    ended: Option<i64>,
 }
 
 impl Pacer {
@@ -89,43 +104,48 @@ impl Pacer {
             started: Instant::now(),
             due: None,
             last: String::new(),
+            ended: None,
         }
-    }
-
-    async fn send(&self, method: &str, params: Option<Value>) {
-        let session_id = self.session_id.as_deref();
-        let sent = self.client.send_command_no_wait(method, params, session_id);
-        let _ = sent.await;
     }
 
     /// Pauses after a published frame, unless the page is still, a client wants
     /// every frame, or `screencast_stop` ended the capture.
     // shortcut: a remote browser adds a round trip to each cycle, so the real
     // rate falls below `maxFps`; discount it if a provider needs the full rate.
-    pub(super) async fn after_frame(&mut self, data: &str) {
-        // A frame that was already on its way when the pause began.
-        if self.paused {
+    pub(super) async fn after_frame(&mut self, data: &str, cast: Option<i64>) {
+        // A frame that was already on its way when the pause began says nothing
+        // about the start that follows, which Chrome may have refused.
+        if self.paused || (cast.is_some() && cast == self.ended) {
             return;
         }
         self.due = None;
+        // Held from the check to the stop: an explicit start in between would be
+        // stopped, and nothing would start it again.
+        let screencasting = Arc::clone(&self.screencasting);
+        let active = screencasting.lock().await;
         let Some(fps) = self.demands.fps().filter(|_| self.last != data) else {
             return;
         };
         self.last = data.to_string();
-        if *self.screencasting.lock().await {
-            self.send("Page.stopScreencast", None).await;
+        if *active {
+            let session_id = self.session_id.as_deref();
+            let stop = self
+                .client
+                .send_command_no_wait("Page.stopScreencast", None, session_id);
+            let _ = stop.await;
             self.paused = true;
+            self.ended = cast;
             self.due = Some(self.started + Duration::from_secs(1) / fps);
         }
     }
 
-    /// Schedules another start, after Chrome refused the first one.
+    /// Schedules another start, after Chrome refused one.
     pub(super) fn retry(&mut self) {
-        self.due = Some(Instant::now() + RETRY);
+        self.due = Some(Instant::now() + REFUSED);
     }
 
-    /// Sends the pending start now: what the clients want may have changed, or a
-    /// new page may have replaced the one Chrome refused to capture.
+    /// Sends the pending start now: the clients changed what they want, or a new
+    /// page may have replaced the one Chrome refused to capture.
     pub(super) fn hurry(&mut self) {
         if self.due.is_some() {
             self.due = Some(Instant::now());
@@ -140,18 +160,39 @@ impl Pacer {
         }
     }
 
-    pub(super) async fn resume(&mut self) {
+    pub(super) async fn resume(
+        &mut self,
+        events: &mut broadcast::Receiver<CdpEvent>,
+        queued: &mut VecDeque<CdpEvent>,
+    ) {
         self.due = None;
         let repeated = !std::mem::take(&mut self.paused);
-        if *self.screencasting.lock().await {
+        // Held while sending, so no start follows the stop of `screencast_stop`.
+        let screencasting = Arc::clone(&self.screencasting);
+        let active = screencasting.lock().await;
+        if *active && !self.demands.explicit.load(Ordering::SeqCst) {
             if repeated {
-                // Chrome refuses to start a screencast that is still active.
-                self.send("Page.stopScreencast", None).await;
+                // Chrome refuses to start a screencast that is still active. Its
+                // reply comes after the last frame of the old one, so a frame
+                // that arrives later answers the start below.
+                let session_id = self.session_id.as_deref();
+                let stop = self
+                    .client
+                    .send_command_no_params("Page.stopScreencast", session_id);
+                let _ = stop.await;
+                preserve_queued_non_frame_events(events, queued);
             }
             self.started = Instant::now();
-            self.due = Some(self.started + RETRY);
+            self.due = Some(self.started + NO_FRAME);
+            // The reply comes before the first frame, so waiting costs no time.
             let params = Some(self.params.clone());
-            self.send("Page.startScreencast", params).await;
+            let session_id = self.session_id.as_deref();
+            let start = self
+                .client
+                .send_command("Page.startScreencast", params, session_id);
+            if start.await.is_err() {
+                self.retry();
+            }
         }
     }
 }
