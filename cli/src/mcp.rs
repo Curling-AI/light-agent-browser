@@ -1941,7 +1941,7 @@ fn parity_tools() -> Vec<Value> {
         tool(
             TOOL_STREAM_ENABLE,
             "Stream enable",
-            "Enable runtime WebSocket streaming.",
+            "Enable runtime WebSocket streaming. Clients of the stream port must send Authorization: Bearer <token>, with the token read from <session>.stream-token in the socket directory.",
             json!({ "port": { "type": "integer" } }),
             &[],
         ),
@@ -1955,7 +1955,7 @@ fn parity_tools() -> Vec<Value> {
         tool(
             TOOL_STREAM_STATUS,
             "Stream status",
-            "Show streaming status.",
+            "Show streaming status. Clients of the stream port must send Authorization: Bearer <token>, with the token read from <session>.stream-token in the socket directory.",
             json!({}),
             &[],
         ),

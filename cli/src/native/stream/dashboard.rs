@@ -107,7 +107,7 @@ pub(super) async fn write_json_error_response_no_cors(
     .await;
 }
 
-fn parse_request_method_and_path(request: &str) -> (&str, &str) {
+pub(super) fn parse_request_method_and_path(request: &str) -> (&str, &str) {
     let first_line = request.lines().next().unwrap_or("");
     let method = first_line.split_whitespace().next().unwrap_or("GET");
     let path = first_line.split_whitespace().nth(1).unwrap_or("/");

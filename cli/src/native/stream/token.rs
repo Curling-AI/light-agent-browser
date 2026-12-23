@@ -20,7 +20,9 @@ use crate::native::human::is_on;
 use crate::native::state::write_private;
 use crate::session_files::SessionFile;
 
-use super::dashboard::{constant_time_eq, write_json_error_response_no_cors};
+use super::dashboard::{
+    constant_time_eq, parse_request_method_and_path, write_json_error_response_no_cors,
+};
 use super::discovery::discover_sessions;
 use super::origin::request_header_value;
 use super::StreamServer;
@@ -55,11 +57,7 @@ impl StreamAuth {
         if !presented.is_some_and(|token| constant_time_eq(&self.token, token)) {
             return Some("401 Unauthorized");
         }
-        let path = request
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .unwrap_or("/");
+        let (_, path) = parse_request_method_and_path(request);
         if self.command_disabled && path.split('?').next() == Some("/api/command") {
             return Some("404 Not Found");
         }

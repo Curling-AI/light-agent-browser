@@ -824,6 +824,10 @@
       {
         "from": "npx skills add vercel-labs/agent-browser",
         "to": "npx skills add Curling-AI/light-agent-browser"
+      },
+      {
+        "from": "version mismatch with the CLI, dashboard process liveness</td>",
+        "to": "version mismatch with the CLI, dashboard process liveness and version</td>"
       }
     ],
     "/dashboard": [
