@@ -224,11 +224,13 @@ fn apply_config(current: ClientConfig, parsed: &Value) -> Option<ClientConfig> {
     }
 }
 
-/// Settings declared on the WebSocket URL, applied before the first frame.
+/// Settings declared on the WebSocket URL. `pacing` and `maxFps` apply before the
+/// first frame. The encoding applies when the capture starts again, so a cached
+/// opening frame can still have the previous one.
 ///
-/// Invariant: only the URL can govern the opening frame, since the cached frame
-/// is written before a `config` message can arrive. An unparsable value leaves
-/// the default; a later `config` still wins.
+/// Invariant: only the URL can set `pacing` and `maxFps` for the opening frame,
+/// since the cached frame is written before a `config` message can arrive. An
+/// unparsable value leaves the default; a later `config` still wins.
 fn config_from_upgrade(request: &str) -> ClientConfig {
     let mut cfg = ClientConfig::default();
     let Some(query) = request
