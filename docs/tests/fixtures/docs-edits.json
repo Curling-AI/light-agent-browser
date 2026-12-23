@@ -684,6 +684,14 @@
     ],
     "/streaming": [
       {
+        "from": "Frame encoding is set per daemon with `AGENT_BROWSER_STREAM_QUALITY` (0 to 100), `AGENT_BROWSER_STREAM_MAX_WIDTH` and `AGENT_BROWSER_STREAM_MAX_HEIGHT`.",
+        "to": "`AGENT_BROWSER_STREAM_QUALITY` (0 to 100), `AGENT_BROWSER_STREAM_MAX_WIDTH` and `AGENT_BROWSER_STREAM_MAX_HEIGHT` set the default frame encoding, for clients that do not ask for their own (see [Client configuration](#client-configuration))."
+      },
+      {
+        "from": "Frame encoding is set per daemon with AGENT_BROWSER_STREAM_QUALITY (0 to 100), AGENT_BROWSER_STREAM_MAX_WIDTH and AGENT_BROWSER_STREAM_MAX_HEIGHT.",
+        "to": "AGENT_BROWSER_STREAM_QUALITY (0 to 100), AGENT_BROWSER_STREAM_MAX_WIDTH and AGENT_BROWSER_STREAM_MAX_HEIGHT set the default frame encoding, for clients that do not ask for their own (see Client configuration)."
+      },
+      {
         "from": "An explicit `screencast_start` reconfigures the same underlying screencast, so a client can see the format change mid-stream.",
         "to": "While an explicit `screencast_start` runs, clients receive its frames, so a client can see the format change mid-stream."
       },

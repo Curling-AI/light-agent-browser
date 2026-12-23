@@ -520,7 +520,8 @@ async fn handle_ws_client(
     };
 
     // Before the count, so the CDP loop never sees a client without its demand.
-    let demand = cast.register(initial_config);
+    let (config_tx, mut config_rx) = watch::channel::<ClientConfig>(initial_config);
+    let demand = cast.register(config_rx.clone());
     {
         let mut count = client_count.lock().await;
         *count += 1;
@@ -530,7 +531,6 @@ async fn handle_ws_client(
 
     // Watch channels, not atomics, so a mid-stream change wakes the writer's
     // select! below instead of leaving it asleep on a stale deadline.
-    let (config_tx, mut config_rx) = watch::channel::<ClientConfig>(initial_config);
     let (ack_tx, mut ack_rx) = watch::channel::<u64>(0);
     let (reply_tx, mut reply_rx) = mpsc::channel::<String>(16);
     // Spawned before the status, tabs and seed writes below: those are
@@ -646,11 +646,7 @@ async fn handle_ws_client(
                 // Loosening the cap pulls the deadline into the past, so a
                 // pending frame goes out at once.
                 next_allowed = deadline_from(last_sent, cfg.max_fps);
-                let mut demand = demand.lock().unwrap_or_else(|e| e.into_inner());
-                if std::mem::replace(&mut *demand, cfg) != cfg {
-                    client_notify.notify_one();
-                }
-                drop(demand);
+                client_notify.notify_one();
                 // Leaving ack pacing releases a frame that is still waiting on
                 // an acknowledgement the client will now never send.
                 if !cfg.ack_pacing {

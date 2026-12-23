@@ -819,6 +819,8 @@ pub struct DaemonState {
     pub webmcp: webmcp::RuntimeState,
     /// Whether the active launch opted into Chrome's experimental WebMCP features.
     pub webmcp_enabled: bool,
+    /// Fork: an explicit screencast without a stream server. While one runs, the
+    /// server knows, because it can end the capture by itself.
     pub screencasting: bool,
     pub policy: Option<ActionPolicy>,
     pub pending_confirmation: Option<PendingConfirmation>,
@@ -15978,9 +15980,9 @@ async fn current_stream_status(state: &DaemonState) -> Value {
         Some(mgr) => mgr.is_connection_alive().await,
         None => state.bidi.is_some(),
     };
-    let runtime_screencasting = match state.stream_server.as_ref() {
+    let screencasting = match state.stream_server.as_ref() {
         Some(server) => server.is_screencasting().await,
-        None => false,
+        None => state.screencasting,
     };
 
     json!({
@@ -15991,7 +15993,7 @@ async fn current_stream_status(state: &DaemonState) -> Value {
             .map(|server| Value::from(server.port()))
             .unwrap_or(Value::Null),
         "connected": connected,
-        "screencasting": connected && (state.screencasting || runtime_screencasting),
+        "screencasting": connected && screencasting,
     })
 }
 
@@ -16042,11 +16044,13 @@ async fn handle_stream_enable(cmd: &Value, state: &mut DaemonState) -> Result<Va
     state.stream_server = Some(Arc::new(server));
     state.request_tracking = true;
     state.refresh_active_iframe_sessions().await;
-    if state.screencasting {
-        let owner = state.browser.as_ref().map(|mgr| mgr.active_session_id());
-        if let (Some(server), Some(Ok(owner))) = (&state.stream_server, owner) {
-            let running = std::future::ready(Ok(()));
-            let _ = server.set_screencasting(Some(owner), running).await;
+    // The server ends a capture that has no client, and it has none yet. Chrome
+    // would refuse the start for the first one while this capture runs.
+    if std::mem::take(&mut state.screencasting) {
+        if let Some(mgr) = state.browser.as_ref() {
+            if let Ok(session_id) = mgr.active_session_id() {
+                let _ = stream::stop_screencast(&mgr.client, session_id).await;
+            }
         }
     }
     state.update_stream_client().await;
@@ -16445,7 +16449,7 @@ async fn handle_screencast_start(cmd: &Value, state: &mut DaemonState) -> Result
             state.engine
         ));
     }
-    if state.screencasting {
+    if state.stream_server.is_none() && state.screencasting {
         return Err("Screencast already active".to_string());
     }
 
@@ -16484,10 +16488,12 @@ async fn handle_screencast_start(cmd: &Value, state: &mut DaemonState) -> Result
         max_height,
     );
     match state.stream_server {
-        Some(ref server) => server.set_screencasting(Some(&session_id), start).await?,
-        None => start.await?,
+        Some(ref server) => server.set_screencasting(&session_id, true, start).await?,
+        None => {
+            start.await?;
+            state.screencasting = true;
+        }
     }
-    state.screencasting = true;
 
     if let Some(ref server) = state.stream_server {
         server
@@ -16508,16 +16514,18 @@ async fn handle_screencast_stop(state: &mut DaemonState) -> Result<Value, String
     let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
     let session_id = mgr.active_session_id()?;
 
-    if !state.screencasting {
+    if state.stream_server.is_none() && !state.screencasting {
         return Err("No screencast active".to_string());
     }
 
     let stop = stream::stop_screencast(&mgr.client, session_id);
     match state.stream_server {
-        Some(ref server) => server.set_screencasting(None, stop).await?,
-        None => stop.await?,
+        Some(ref server) => server.set_screencasting(session_id, false, stop).await?,
+        None => {
+            stop.await?;
+            state.screencasting = false;
+        }
     }
-    state.screencasting = false;
 
     if let Some(ref server) = state.stream_server {
         let (vw, vh) = server.viewport().await;
@@ -26795,9 +26803,119 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
-        assert!(handle_screencast_stop(&mut state).await.is_err());
-        assert!(state.screencasting && server.is_screencasting().await);
+        for _ in 0..2 {
+            let failed = handle_screencast_stop(&mut state).await.unwrap_err();
+            assert!(failed.contains("refused"), "{failed}");
+            assert!(server.is_screencasting().await);
+        }
         server.shutdown().await;
+    }
+
+    async fn watch_stream(server: &StreamServer) -> impl Sized {
+        let viewer = stream::token::ws_request(server.port(), "/", Some(server.token()));
+        tokio_tungstenite::connect_async(viewer).await.unwrap()
+    }
+
+    /// Waits until the last screencast command sent to the browser is `want`.
+    async fn expect_last_cast(calls: &std::sync::Mutex<Vec<Value>>, want: &str) {
+        let mut last = None;
+        for _ in 0..500 {
+            let calls = calls.lock().unwrap().clone();
+            let methods = calls.iter().filter_map(|call| call["method"].as_str());
+            last = methods
+                .filter(|method| method.ends_with("Screencast"))
+                .last()
+                .map(String::from);
+            if last.as_deref() == Some(want) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("want {want}, got {last:?}");
+    }
+
+    /// The stream ends an explicit screencast that nobody watches. A later stop
+    /// must not end the capture of the stream in its place.
+    #[tokio::test]
+    async fn a_screencast_stop_leaves_the_capture_of_the_stream_running() {
+        let (client, calls) = mock_cdp(|_| Ok(json!({}))).await;
+        let (_env, mut state, server) = screencast_state(client).await;
+        handle_screencast_start(&json!({}), &mut state)
+            .await
+            .unwrap();
+        state.update_stream_client().await;
+        expect_last_cast(&calls, "Page.stopScreencast").await;
+        let status = current_stream_status(&state).await;
+        assert_eq!(status["screencasting"], false, "{status}");
+
+        let _viewer = watch_stream(&server).await;
+        expect_last_cast(&calls, "Page.startScreencast").await;
+        let refused = handle_screencast_stop(&mut state).await.unwrap_err();
+        assert_eq!(refused, "No screencast active");
+        assert!(server.is_screencasting().await);
+        expect_last_cast(&calls, "Page.startScreencast").await;
+        server.shutdown().await;
+    }
+
+    /// Neither a screencast that ended with the old server nor one that runs
+    /// without a server may keep the clients of the new one from a capture.
+    #[tokio::test]
+    async fn stream_enable_does_not_inherit_a_screencast() {
+        let (client, calls) = mock_cdp(|_| Ok(json!({}))).await;
+        let (_env, mut state, _server) = screencast_state(client).await;
+        fs::create_dir_all(crate::connection::get_socket_dir()).unwrap();
+        state.update_stream_client().await;
+        let start = json!({ "format": "png" });
+        handle_screencast_start(&start, &mut state).await.unwrap();
+        handle_stream_disable(&mut state).await.unwrap();
+        expect_last_cast(&calls, "Page.stopScreencast").await;
+        let refused = handle_screencast_stop(&mut state).await.unwrap_err();
+        assert_eq!(refused, "No screencast active");
+
+        handle_screencast_start(&start, &mut state).await.unwrap();
+        assert!(state.screencasting, "started without a server");
+        let enabled = handle_stream_enable(&json!({}), &mut state).await.unwrap();
+        assert_eq!(enabled["screencasting"], false, "{enabled}");
+        assert!(!state.screencasting);
+        expect_last_cast(&calls, "Page.stopScreencast").await;
+        let server = state.stream_server.clone().unwrap();
+        let _viewer = watch_stream(&server).await;
+        expect_last_cast(&calls, "Page.startScreencast").await;
+        server.shutdown().await;
+    }
+
+    /// `close_current_browser` runs this before it closes the browser.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_silent_browser_does_not_hold_up_its_own_close() {
+        for silent in ["Page.startScreencast", "Page.stopScreencast"] {
+            let (client, calls) = mock_cdp(move |command| {
+                if command["method"] == silent {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                }
+                Ok(json!({}))
+            })
+            .await;
+            let (_env, mut state, server) = screencast_state(client).await;
+            let mut viewer = None;
+            if silent == "Page.stopScreencast" {
+                // Nobody watches, so the stream ends it.
+                handle_screencast_start(&json!({}), &mut state)
+                    .await
+                    .unwrap();
+            } else {
+                viewer = Some(watch_stream(&server).await);
+            }
+            let reset = async {
+                state.update_stream_client().await;
+                expect_last_cast(&calls, silent).await;
+                let _browser = state.browser.take();
+                reset_browser_scoped_state(&mut state).await;
+            };
+            let limit = std::time::Duration::from_secs(3);
+            let reset = tokio::time::timeout(limit, reset).await;
+            assert!(reset.is_ok(), "waited for {silent}");
+            drop(viewer);
+        }
     }
 
     /// Chrome refuses the start of the stream, so a retry is due while the reply
@@ -26829,8 +26947,7 @@ pub(crate) mod tests {
             casts.map(format).collect::<Vec<_>>()
         };
         state.update_stream_client().await;
-        let viewer = stream::token::ws_request(server.port(), "/", Some(server.token()));
-        let (_viewer, _) = tokio_tungstenite::connect_async(viewer).await.unwrap();
+        let _viewer = watch_stream(&server).await;
         let refused = async {
             while formats().is_empty() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;

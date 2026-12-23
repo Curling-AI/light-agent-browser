@@ -16,7 +16,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, watch, Mutex};
 use tokio::time::Instant;
 
 use super::cdp_loop::preserve_queued_non_frame_events;
@@ -44,13 +44,18 @@ pub(crate) struct CastDemands {
     /// The CDP session whose capture belongs to an explicit `screencast_start`,
     /// with its own format and size, until the CDP loop ends it.
     explicit: std::sync::Mutex<Option<String>>,
+    /// Orders the starts and stops: held from the decision to send one until
+    /// Chrome answers and the result is registered. The `screencasting` flag has
+    /// a lock of its own, which nobody holds during that wait, so a browser that
+    /// went silent does not block who only reads the flag.
+    pub(super) order: Mutex<()>,
 }
 
-type Demand = std::sync::Mutex<ClientConfig>;
+type Demand = watch::Receiver<ClientConfig>;
 
 impl CastDemands {
-    pub(super) fn register(&self, config: ClientConfig) -> Arc<Demand> {
-        let demand = Arc::new(Demand::new(config));
+    pub(super) fn register(&self, config: Demand) -> Arc<Demand> {
+        let demand = Arc::new(config);
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         clients.retain(|client| client.strong_count() > 0);
         clients.push(Arc::downgrade(&demand));
@@ -60,9 +65,7 @@ impl CastDemands {
     fn configs(&self) -> Vec<ClientConfig> {
         let clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         let demands = clients.iter().filter_map(Weak::upgrade);
-        demands
-            .map(|demand| *demand.lock().unwrap_or_else(|e| e.into_inner()))
-            .collect()
+        demands.map(|demand| *demand.borrow()).collect()
     }
 
     pub(super) fn set_explicit(&self, session_id: Option<&str>) {
@@ -72,6 +75,11 @@ impl CastDemands {
     pub(super) fn is_explicit(&self, session_id: Option<&str>) -> bool {
         let explicit = self.explicit.lock().unwrap_or_else(|e| e.into_inner());
         explicit.is_some() && explicit.as_deref() == session_id
+    }
+
+    pub(super) fn explicit_session(&self) -> Option<String> {
+        let explicit = self.explicit.lock().unwrap_or_else(|e| e.into_inner());
+        explicit.clone()
     }
 
     /// The rate that satisfies every client, or `None` to never pause.
@@ -104,21 +112,22 @@ impl CastDemands {
     }
 }
 
-/// Ends the capture of a session, an explicit one too. The lock is held until the
-/// reply, so a `screencast_start` in between is not forgotten. One that already
-/// runs in the next session keeps its owner.
+/// Ends the capture of a session, an explicit one too. One that already runs in
+/// the next session keeps its owner.
 pub(super) async fn end_capture(
     client: &CdpClient,
     session_id: Option<&str>,
     screencasting: &Mutex<bool>,
     demands: &CastDemands,
 ) {
-    let mut active = screencasting.lock().await;
-    if std::mem::take(&mut *active) {
+    let _order = demands.order.lock().await;
+    let active = std::mem::take(&mut *screencasting.lock().await);
+    let explicit = demands.is_explicit(session_id);
+    if active || explicit {
         let stop = client.send_command_no_params("Page.stopScreencast", session_id);
         let _ = stop.await;
     }
-    if demands.is_explicit(session_id) {
+    if explicit {
         demands.set_explicit(None);
     }
 }
@@ -131,6 +140,8 @@ pub(super) struct Pacer {
     demands: Arc<CastDemands>,
     screencasting: Arc<Mutex<bool>>,
     paused: bool,
+    /// `params` changed after the last start.
+    restart: bool,
     /// When the last start was sent. Rates count from start to start, so the
     /// wait for the first frame does not add to the period.
     started: Instant,
@@ -158,6 +169,7 @@ impl Pacer {
             screencasting,
             // The first `resume` starts the capture.
             paused: true,
+            restart: false,
             started: Instant::now(),
             due: None,
             last: String::new(),
@@ -177,16 +189,21 @@ impl Pacer {
             return;
         }
         self.due = None;
+        if self.restart {
+            self.due = Some(Instant::now());
+            return;
+        }
         // Held from the check to the stop: an explicit start in between would be
         // stopped, and nothing would start it again.
-        let active = self.screencasting.lock().await;
+        let _order = self.demands.order.lock().await;
+        let active = *self.screencasting.lock().await;
         let explicit = self.demands.is_explicit(self.session_id.as_deref());
         let wanted = self.demands.fps();
         let Some(fps) = wanted.filter(|_| !explicit && self.last != data) else {
             return;
         };
         self.last = data.to_string();
-        if *active {
+        if active {
             let session_id = self.session_id.as_deref();
             let stop = self
                 .client
@@ -198,30 +215,42 @@ impl Pacer {
         }
     }
 
-    /// Restarts the capture when the clients' demands change its encoding.
+    /// Restarts the capture when the clients' demands change its encoding. One that
+    /// waits for its first frame restarts after it: a client that keeps changing
+    /// its encoding could hold back every frame.
     pub(super) fn update(&mut self, params: Value) {
-        if self.params != params {
-            self.params = params;
+        if self.params == params {
+            return;
+        }
+        self.params = params;
+        self.restart = true;
+        if self.paused || self.due.is_none() {
             // Counts as running, so that `resume` drops the old encoding's frames.
             self.paused = false;
             self.due = Some(Instant::now());
         }
     }
 
-    /// Sends the pending start now: the clients changed what they want, or a new
-    /// page may have replaced the one Chrome refused to capture.
+    /// Ends the pause: the clients changed what they want. A start that waits for
+    /// its first frame stays. A client that keeps changing its cap would repeat it
+    /// before every frame, and nobody would receive one.
+    pub(super) fn demand_changed(&mut self) {
+        if self.paused {
+            self.hurry();
+        }
+    }
+
+    /// Sends the pending start now: a new page may have replaced the one Chrome
+    /// refused to capture.
     pub(super) fn hurry(&mut self) {
         if self.due.is_some() {
             self.due = Some(Instant::now());
         }
     }
 
-    /// Resolves when `resume` has work to do. At once if it is late: the timer
-    /// rounds up to the next millisecond, and an old frame that arrives before
-    /// that would cancel the start that `update` asks for.
+    /// Resolves when `resume` has work to do.
     pub(super) async fn due(&self) {
         match self.due {
-            Some(due) if due <= Instant::now() => {}
             Some(due) => tokio::time::sleep_until(due).await,
             None => std::future::pending().await,
         }
@@ -233,11 +262,13 @@ impl Pacer {
         queued: &mut VecDeque<CdpEvent>,
     ) {
         self.due = None;
+        self.restart = false;
         let repeated = !std::mem::take(&mut self.paused);
-        // Held while sending. An explicit start or stop holds it until it is
-        // registered, so none is in flight here.
-        let active = self.screencasting.lock().await;
-        if *active && !self.demands.is_explicit(self.session_id.as_deref()) {
+        // An explicit start or stop holds it until it is registered, so none is in
+        // flight here.
+        let _order = self.demands.order.lock().await;
+        let active = *self.screencasting.lock().await;
+        if active && !self.demands.is_explicit(self.session_id.as_deref()) {
             if repeated {
                 // Chrome refuses to start a screencast that is still active. Its
                 // reply comes after the last frame of the old one, so a frame
@@ -265,6 +296,18 @@ impl Pacer {
 }
 
 #[cfg(test)]
+impl CastDemands {
+    /// A client that stays until the pair is dropped.
+    pub(super) fn register_test(
+        &self,
+        config: ClientConfig,
+    ) -> (watch::Sender<ClientConfig>, Arc<Demand>) {
+        let (sender, receiver) = watch::channel(config);
+        (sender, self.register(receiver))
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -276,14 +319,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(demands.fps(), None);
-        let _slow = demands.register(capped(5));
-        let fast = demands.register(capped(15));
+        let _slow = demands.register_test(capped(5));
+        let fast = demands.register_test(capped(15));
         assert_eq!(demands.fps(), Some(15));
-        let uncapped = demands.register(capped(0));
+        let uncapped = demands.register_test(capped(0));
         assert_eq!(demands.fps(), None);
         drop(uncapped);
         assert_eq!(demands.fps(), Some(15));
-        *fast.lock().unwrap() = capped(31);
+        fast.0.send_replace(capped(31));
         assert_eq!(demands.fps(), None);
         drop(fast);
         assert_eq!(demands.fps(), Some(5));
@@ -308,13 +351,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(encoding(), [60, 800, 720]);
-        let _wide = demands.register(asking(10, 640, 90));
-        let _tall = demands.register(asking(30, 160, 360));
+        let _wide = demands.register_test(asking(10, 640, 90));
+        let _tall = demands.register_test(asking(30, 160, 360));
         assert_eq!(encoding(), [30, 640, 360]);
-        let silent = demands.register(ClientConfig::default());
+        let silent = demands.register_test(ClientConfig::default());
         assert_eq!(encoding(), [60, 800, 720]);
         drop(silent);
-        let _above = demands.register(asking(90, 1920, 1080));
+        let _above = demands.register_test(asking(90, 1920, 1080));
         assert_eq!(encoding(), [90, 1920, 1080]);
     }
 }
