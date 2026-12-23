@@ -200,6 +200,10 @@
       {
         "from": "launch.mutate: append local launch args, extensions, or init scripts before Chrome starts",
         "to": "launch.mutate: append local launch args, extensions, or init scripts before a local Chrome launch starts"
+      },
+      {
+        "from": "# Stop runtime streaming and remove the .stream metadata file",
+        "to": "# Stop runtime streaming and remove the .stream and .stream-token files"
       }
     ],
     "/configuration": [
@@ -382,6 +386,10 @@
       {
         "from": "Default iOS device UDID for the ios provider.",
         "to": "Default iOS device name for the ios provider."
+      },
+      {
+        "from": "Set this to bind to a specific port (e.g., <code>9223</code>).</td>",
+        "to": "Set this to bind to a specific port (e.g., <code>9223</code>). If that port is taken when the daemon starts, it binds an OS-assigned port instead.</td>"
       }
     ],
     "/plugins": [
@@ -684,6 +692,14 @@
         "to": "Browser clients are checked by the Origin and Host headers of the upgrade. The Origin must have the same host and port as the Host the client connected to, and that host must be localhost, 127.0.0.1 or [::1] (the server itself listens on 127.0.0.1). A page on another port, a file:// page (browsers send Origin: null) and any other origin get a 403 on the upgrade. A custom viewer works when its page and the WebSocket share one authority, for example behind a reverse proxy that forwards the original Host; a proxy that rewrites Host to the stream address fails the check. Clients that send no Origin header, such as a server-side WebSocket client, are not restricted."
       },
       {
+        "from": "`stream status` returns the enabled state, active port, browser connection state, and whether screencasting is active. `stream disable` tears the server down and removes the session's `.stream` metadata file.",
+        "to": "`stream status` returns the enabled state, active port, browser connection state, and whether screencasting is active. `stream disable` tears the server down and removes the session's `.stream` and `.stream-token` files."
+      },
+      {
+        "from": "stream disable tears the server down and removes the session's .stream metadata file.",
+        "to": "stream disable tears the server down and removes the session's .stream and .stream-token files."
+      },
+      {
         "from": "Status, console, and tab messages flow",
         "to": "Status, tab, URL, console, and action messages flow"
       },
@@ -816,6 +832,10 @@
       {
         "from": "npx skills add vercel-labs/agent-browser",
         "to": "npx skills add Curling-AI/light-agent-browser"
+      },
+      {
+        "from": "version mismatch with the CLI, dashboard process liveness</td>",
+        "to": "version mismatch with the CLI, dashboard process liveness and version</td>"
       }
     ],
     "/dashboard": [

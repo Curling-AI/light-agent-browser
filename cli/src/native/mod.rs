@@ -66,6 +66,8 @@ pub mod human;
 pub mod deadlines;
 // Fork: the Bright Data Browser API as a provider.
 pub mod brightdata;
+// Fork: macOS process names for `connection::is_agent_browser_process`.
+pub(crate) mod process_name;
 // Fork: sealed fields (fill --sealed).
 #[cfg(test)]
 mod deadlines_e2e_tests;

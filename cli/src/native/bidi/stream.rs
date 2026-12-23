@@ -479,9 +479,13 @@ mod tests {
         server: &StreamServer,
     ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
     {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}", server.port()))
-            .await
-            .expect("dashboard should connect");
+        let (ws, _) = tokio_tungstenite::connect_async(crate::native::stream::token::ws_request(
+            server.port(),
+            "",
+            Some(server.token()),
+        ))
+        .await
+        .expect("dashboard should connect");
         ws
     }
 
@@ -752,8 +756,9 @@ mod tests {
             .await
             .expect("api should connect");
         let request = format!(
-            "GET /api/tabs HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
-            server.port()
+            "GET /api/tabs HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\n\r\n",
+            server.port(),
+            server.token()
         );
         client.write_all(request.as_bytes()).await.unwrap();
         let mut response = Vec::new();

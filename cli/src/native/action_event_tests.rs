@@ -29,10 +29,9 @@ struct Watched {
 impl Watched {
     async fn new(mut state: DaemonState) -> Self {
         serve(&mut state).await;
-        let port = state.stream_server.as_ref().unwrap().port();
-        let (mut viewer, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
-            .await
-            .unwrap();
+        let server = state.stream_server.as_ref().unwrap();
+        let request = super::stream::token::ws_request(server.port(), "", Some(server.token()));
+        let (mut viewer, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         // The client counts as connected once the first message is out.
         viewer.next().await.unwrap().unwrap();
         Self { state, viewer }

@@ -5338,7 +5338,8 @@ For reverse-proxied origins, start prints private external access URLs
 containing an unguessable fragment token. Open the matching URL to establish
 the browser session and do not share it. Loopback URLs do not require or
 receive this token. Configure a reverse proxy to redact cookies from logs.
-Stop the dashboard before changing its port or allowed origins.
+Stop the dashboard before changing its port or allowed origins, and before
+starting it from another agent-browser version.
 
 Options:
   --port <n>           Port for the dashboard server (default: 4848)
@@ -5445,6 +5446,15 @@ available localhost port automatically and reports it back.
 
 Notes:
   - 'stream enable' creates the WebSocket server.
+  - Every connection to the stream port, WebSocket or HTTP, must send
+    Authorization: Bearer <token>, or it gets 401. The token is in
+    <socket dir>/<session>.stream-token, next to <session>.stream, readable
+    only by the owner on Unix. 'stream disable' removes both files. Open
+    the preview UI through 'agent-browser dashboard'.
+  - Set AGENT_BROWSER_STREAM_DISABLE_COMMAND=1 to turn off /api/command
+    on the stream port (404). The daemon reads it when it starts, not from
+    'stream enable': run 'agent-browser close' first if the session is
+    running.
   - WebSocket clients trigger frame streaming automatically.
   - On Chrome, URL messages follow full-document, History API, and fragment
     navigation in the active tab's main frame. Child-frame and background-tab
@@ -5473,7 +5483,8 @@ Notes:
     differ from it.
   - 'screencast_start' and 'screencast_stop' still control explicit CDP screencasts.
   - Streaming is always enabled. Set AGENT_BROWSER_STREAM_PORT to bind to a
-    specific port instead of the default OS-assigned port.
+    specific port instead of the default OS-assigned port. If that port is
+    taken when the daemon starts, it binds an OS-assigned one instead.
 
 Global Options:
   --json               Output as JSON
@@ -6499,6 +6510,8 @@ Environment:
   AGENT_BROWSER_STREAM_QUALITY   JPEG quality 0-100 (default: 80)
   AGENT_BROWSER_STREAM_MAX_WIDTH  Cap frame width in pixels (default: the viewport)
   AGENT_BROWSER_STREAM_MAX_HEIGHT Cap frame height in pixels (default: the viewport)
+  AGENT_BROWSER_STREAM_DISABLE_COMMAND
+                                 Turn off /api/command on the stream port (1, true, yes, on); read when the daemon starts
   AGENT_BROWSER_DASHBOARD_ALLOWED_ORIGINS
                                  Comma-separated exact HTTPS origins allowed for a reverse-proxied dashboard
   AGENT_BROWSER_IDLE_TIMEOUT_MS  Auto-shutdown daemon after N ms of inactivity (default: 3600000 = 1h; 0 disables)
