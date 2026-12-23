@@ -36,8 +36,9 @@ use crate::session_settings::IdleTimeout;
 /// a daemon-wide switch would leave connected clients decoding blind, and png
 /// measures about 3x larger.
 ///
-/// Not an invariant, though. An explicit `screencast_start` feeds the stream
-/// clients with its own format while it runs, so png can reach them mid-flight.
+/// An explicit `screencast_start` has a format of its own, but its png frames
+/// never reach the stream clients: it is refused next to one, and the next one
+/// ends it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreencastConfig {
     pub quality: i32,
@@ -421,9 +422,8 @@ impl StreamServer {
     /// Override the cached screencast state for explicit CLI start/stop commands.
     ///
     /// Fork: sends `command`, the explicit start or stop of a CDP session. The CDP
-    /// loop also starts and stops the capture, and ends an explicit one, so only
-    /// this server knows whether one runs. The loop does nothing until the result
-    /// of `command` is registered.
+    /// loop ends an explicit screencast by itself, so only this server knows
+    /// whether one runs. The loop waits for the result of `command` first.
     pub(crate) async fn set_screencasting(
         &self,
         session_id: &str,
@@ -431,14 +431,11 @@ impl StreamServer {
         command: impl std::future::Future<Output = Result<(), String>>,
     ) -> Result<(), String> {
         let _order = self.cast.order.lock().await;
-        let explicit = self.cast.is_explicit(Some(session_id));
-        if start {
-            // Between two frames Chrome would accept a start that the pause then undoes.
-            let paced = self.cast.fps().is_some() && self.is_screencasting().await;
-            if explicit || paced {
-                return Err("Screencast already active".to_string());
-            }
-        } else if !explicit {
+        if start && (self.has_clients().await || self.is_screencasting().await) {
+            // Between two frames of the stream, Chrome itself would accept it.
+            return Err("Screencast already active".to_string());
+        }
+        if !start && !self.cast.is_explicit(session_id) {
             return Err("No screencast active".to_string());
         }
         command.await?;
