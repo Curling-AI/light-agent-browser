@@ -420,23 +420,30 @@ impl StreamServer {
 
     /// Override the cached screencast state for explicit CLI start/stop commands.
     ///
-    /// Fork: `owner` is the CDP session of an explicit start, `None` for a stop.
-    /// The lock is held from before `command` until its result is registered, so
-    /// the CDP loop, which also starts and stops the capture, does nothing in
-    /// between.
+    /// Fork: sends `command`, the explicit start or stop of a CDP session. The CDP
+    /// loop also starts and stops the capture, and ends an explicit one, so only
+    /// this server knows whether one runs. The loop does nothing until the result
+    /// of `command` is registered.
     pub(crate) async fn set_screencasting(
         &self,
-        owner: Option<&str>,
+        session_id: &str,
+        start: bool,
         command: impl std::future::Future<Output = Result<(), String>>,
     ) -> Result<(), String> {
-        let mut guard = self.screencasting.lock().await;
-        // Between two frames Chrome would accept a start that the pause then undoes.
-        if owner.is_some() && *guard && self.cast.fps().is_some() {
-            return Err("Screencast already active".to_string());
+        let _order = self.cast.order.lock().await;
+        let explicit = self.cast.is_explicit(Some(session_id));
+        if start {
+            // Between two frames Chrome would accept a start that the pause then undoes.
+            let paced = self.cast.fps().is_some() && self.is_screencasting().await;
+            if explicit || paced {
+                return Err("Screencast already active".to_string());
+            }
+        } else if !explicit {
+            return Err("No screencast active".to_string());
         }
         command.await?;
-        self.cast.set_explicit(owner);
-        *guard = owner.is_some();
+        self.cast.set_explicit(start.then_some(session_id));
+        *self.screencasting.lock().await = start;
         Ok(())
     }
 

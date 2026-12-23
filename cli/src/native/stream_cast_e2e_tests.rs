@@ -107,22 +107,21 @@ async fn e2e_stream_cast_keeps_the_last_change_and_stops_without_clients() {
     let (mut ws, _) = connect_async(request()).await.unwrap();
     expect_last_color(&mut ws, [20, 90, 200], "reconnected to a still page").await;
 
-    // The stream ends an explicit screencast that nobody watches, and the next
-    // client is paced again. One started next to a client keeps its format.
+    // The stream ends an explicit screencast that nobody watches. The next client
+    // is paced again, and a late stop does not end the capture that feeds it.
     ws.close(None).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let start = json!({ "action": "screencast_start", "format": "png" });
-    run(&mut state, start.clone()).await;
+    run(&mut state, start).await;
     let (_ws, _) = connect_async(request()).await.unwrap();
     eval(&mut state, animate).await;
     let paced = captured(&state).await.len();
     assert!(paced > 1 && paced * 2 < uncapped, "{paced}, {uncapped}");
-    run(&mut state, json!({ "action": "screencast_stop" })).await;
-    assert_eq!(captured(&state).await.len(), 0, "explicitly stopped");
-    run(&mut state, start).await;
-    let explicit = captured(&state).await;
-    assert!(explicit.len() > capped * 2, "paused: {}", explicit.len());
-    assert!(explicit.iter().all(|image| image.starts_with("iVBOR")));
+    let stop = json!({ "id": "1", "action": "screencast_stop" });
+    let refused = execute_command(&stop, &mut state).await;
+    assert_eq!(refused["error"], "No screencast active");
+    let still_paced = captured(&state).await.len();
+    assert!(still_paced > 1, "the stop ended the capture of the stream");
     run(&mut state, json!({ "action": "close" })).await;
     let _ = std::fs::remove_dir_all(&dir);
 }

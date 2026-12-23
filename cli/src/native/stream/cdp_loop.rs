@@ -193,8 +193,8 @@ pub(super) async fn cdp_event_loop(
                     Arc::clone(&screencasting),
                 );
                 {
-                    let mut sc = screencasting.lock().await;
-                    *sc = supports_screencast;
+                    let _order = cast.order.lock().await;
+                    *screencasting.lock().await = supports_screencast;
                 }
                 pacer.resume(&mut event_rx, &mut queued_events).await;
 
@@ -281,6 +281,8 @@ pub(super) async fn cdp_event_loop(
                                 // page as this one left it.
                                 frame_watch.send_replace(None);
                                 end_capture(&client_arc, session_id.as_deref(), &screencasting, &cast).await;
+                                // An explicit one can run in another tab.
+                                client_notify.notify_one();
                                 break;
                             }
                             let client_changed = {
@@ -318,7 +320,7 @@ pub(super) async fn cdp_event_loop(
                             // Every command notifies, so only a change ends a pause.
                             let new_demand = (count, cast.fps());
                             if std::mem::replace(&mut demand, new_demand) != new_demand {
-                                pacer.hurry();
+                                pacer.demand_changed();
                             }
                         }
                         _ = pacer.due() => pacer.resume(&mut event_rx, &mut queued_events).await,
@@ -418,7 +420,8 @@ pub(super) async fn cdp_event_loop(
                                         if !matches_loop_session || !matches_bound_session {
                                             continue;
                                         }
-                                        if let Some(sid) = evt.params.get("sessionId").and_then(|v| v.as_i64()) {
+                                        let cast_id = evt.params.get("sessionId").and_then(|v| v.as_i64());
+                                        if let Some(sid) = cast_id {
                                             let _ = client_arc.send_command(
                                                 "Page.screencastFrameAck",
                                                 Some(json!({ "sessionId": sid })),
@@ -485,8 +488,7 @@ pub(super) async fn cdp_event_loop(
                                                 },
                                             )));
                                             drop((active_vh, active_vw, active_session, active_client));
-                                            let id = evt.params.get("sessionId").and_then(|v| v.as_i64());
-                                            pacer.after_frame(data, id).await;
+                                            pacer.after_frame(data, cast_id).await;
                                         }
                                     } else if evt.method == "Runtime.consoleAPICalled" {
                                         let level = evt.params.get("type")
@@ -540,14 +542,17 @@ pub(super) async fn cdp_event_loop(
             }
         } else {
             carried_events = None;
-            if let Some(ref client) = *guard {
-                let session_id = cdp_session_id.read().await.clone();
-                end_capture(client, session_id.as_deref(), &screencasting, &cast).await;
+            // Not held while Chrome answers: closing the browser needs the slot.
+            let client = guard.clone();
+            drop(guard);
+            if let Some(client) = client {
+                let explicit = cast.explicit_session();
+                let session_id = explicit.or(cdp_session_id.read().await.clone());
+                end_capture(&client, session_id.as_deref(), &screencasting, &cast).await;
             } else {
                 *screencasting.lock().await = false;
                 cast.set_explicit(None);
             }
-            drop(guard);
         }
     }
 }
@@ -1544,7 +1549,7 @@ mod tests {
     async fn test_cast_pauses_between_changed_frames() {
         let mut harness = start_loop(Some("S-1"), "F-MAIN").await;
         next_message_of_type(&mut harness.messages, "status").await;
-        let _demand = harness.cast.register(1);
+        let demand = harness.cast.register(1);
         publish_frame_and_wait(&mut harness, "S-1", 1, "a").await;
         expect_casts(&harness, &[START, STOP]).await;
         // Already on its way when the pause began: shown, but no second stop.
@@ -1569,10 +1574,15 @@ mod tests {
         expect_casts(&harness, &[START, STOP, START, STOP, START]).await;
         assert!(hurried.elapsed() < std::time::Duration::from_millis(500));
 
-        // Another client does, even with the same cap.
+        // Neither do changes, or nobody would get a frame while they go on.
+        let mut casts = vec![START, STOP, START, STOP, START];
         *harness.client_count.lock().await = 2;
-        harness.client_notify.notify_one();
-        let mut casts = vec![START, STOP, START, STOP, START, STOP, START];
+        for fps in [10, 11, 10, 11, 1] {
+            demand.store(fps, std::sync::atomic::Ordering::SeqCst);
+            harness.client_notify.notify_one();
+            loop_barrier(&mut harness).await;
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         expect_casts(&harness, &casts).await;
 
         // A new page ends the wait for the first frame.
@@ -1643,7 +1653,8 @@ mod tests {
         let session = Some("S-1".to_string());
         let mut pacer = Pacer::new(client, session, json!({}), cast.clone(), active.clone());
         pacer.resume(&mut events, &mut VecDeque::new()).await;
-        let guard = active.lock().await;
+        let demands = cast.clone();
+        let guard = demands.order.lock().await;
         let frame = tokio::spawn(async move { pacer.after_frame("a", Some(1)).await });
         settle().await;
         cast.set_explicit(Some("S-1"));
@@ -1725,8 +1736,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_pause_ends_with_its_last_client_or_tab() {
+        let stop_next = r#"Page.stopScreencast "S-2""#;
         for (clients, casts) in [
-            (0, vec![START, STOP, STOP]),
+            (0, vec![START, STOP, STOP, stop_next]),
             (1, vec![START, STOP, STOP, r#"Page.startScreencast "S-2""#]),
         ] {
             // The browser does not answer the stop until the event below.
@@ -1738,15 +1750,22 @@ mod tests {
             publish_frame_and_wait(&mut harness, "S-1", 1, "a").await;
             expect_casts(&harness, &[START, STOP]).await;
             *harness.client_count.lock().await = clients;
-            *harness.cdp_session_id.write().await = Some("S-2".to_string());
+            let mut next = "S-2";
+            if clients == 0 {
+                // One started in a tab that is no longer active either.
+                harness.cast.set_explicit(Some(next));
+                next = "S-3";
+            }
+            *harness.cdp_session_id.write().await = Some(next.to_string());
             harness.client_notify.notify_one();
             let cleared = harness.frames.changed();
             let cleared = tokio::time::timeout(std::time::Duration::from_secs(1), cleared).await;
             assert!(cleared.is_ok(), "the loop waited for the browser");
             assert!(harness.frames.borrow().is_none(), "stale frame kept");
             settle().await;
-            let ending = harness.screencasting.try_lock().is_err();
+            let ending = harness.cast.order.try_lock().is_err();
             assert!(ending, "an explicit start now would be forgotten");
+            assert!(harness.screencasting.try_lock().is_ok(), "readers wait");
             harness
                 .events
                 .send(json!({ "method": "Test.release" }))
