@@ -753,12 +753,19 @@ impl StreamServer {
 }
 
 /// Fork: `tabs` without the sealed values a title or an address holds
-/// (sealed.rs). `last_tabs` is redacted when it is stored, since a value is
+/// (sealed.rs). A client switches and closes tabs by the other fields, so those
+/// stay whole. `last_tabs` is redacted when it is stored, since a value is
 /// forgotten when the browser closes, and again when it is served, since a value
 /// may be sealed after the list was stored.
 pub(super) fn redacted_tabs(tabs: &[Value]) -> Vec<Value> {
     let mut tabs = tabs.to_vec();
-    tabs.iter_mut().for_each(crate::native::sealed::redact_tree);
+    for tab in &mut tabs {
+        for key in ["title", "url"] {
+            if let Some(text) = tab.get_mut(key) {
+                crate::native::sealed::redact_tree(text);
+            }
+        }
+    }
     tabs
 }
 
@@ -1012,6 +1019,17 @@ mod tests {
         );
         assert!(server.frame_watch.borrow().is_some());
         server.shutdown().await;
+    }
+
+    #[test]
+    fn a_sealed_value_leaves_what_a_client_switches_tabs_by() {
+        crate::native::sealed::tests::seal_here("label S3cr3t");
+        let tab = json!({ "tabId": "t1", "targetId": "label S3cr3t", "label": "label S3cr3t",
+            "title": "label S3cr3t", "url": "https://a.test/?p=label+S3cr3t" });
+        let mut shown = tab.clone();
+        shown["title"] = json!("[sealed]");
+        shown["url"] = json!("https://a.test/?p=[sealed]");
+        assert_eq!(redacted_tabs(&[tab]), [shown]);
     }
 
     /// One thread, so the server sees the values this test seals.

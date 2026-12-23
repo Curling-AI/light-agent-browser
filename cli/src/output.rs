@@ -3523,13 +3523,16 @@ line break is dropped. The fill is refused unless the field's frame has exactly 
 origin (code origin_mismatch), the field takes text (not_fillable) and it is visible
 where it is drawn (not_visible, with a reason: hidden, zero-size, disabled, readonly,
 covered). Check both first with `get origin <selector>`. The filled field is then
-sealed: the snapshot shows [sealed] instead of its value, get value, text, html and
-attr on it are refused (code sealed), eval, wait --fn, addscript and addinitscript
-are refused (code sealed_page) until the main frame navigates, screenshots draw it
-masked, and the value is replaced by [sealed] in every response, console message,
-request log and HAR, and in the stream's tab and URL messages, also URL- and
-JSON-encoded. The value stays in the daemon's
-memory until its tab closes. MCP has no sealed fill.
+sealed: the snapshot shows [sealed] instead of its value, get value, text, html
+and attr on it are refused (code sealed), eval, wait --fn, addscript and
+addinitscript are refused (code sealed_page) until the main frame navigates,
+screenshots draw it masked, and the value is replaced by [sealed] in every
+response, console message, request log and HAR, and in the titles and addresses of
+the stream's tab and URL messages, also URL- and JSON-encoded. Non-ASCII
+characters in a URL are recognized only in UTF-8 and windows-1252, and values
+shorter than four characters are not searched for. The stream's result, console
+and page_error messages still carry the value as it is. The value stays in the
+daemon's memory until its tab closes. MCP has no sealed fill.
 Chrome without --profile opens its pages off the record, so it writes nothing a page
 sends to its temporary profile on disk. With --profile or --extension it writes form
 values to the profile, sealed or not, except forms with a password field.
@@ -5451,20 +5454,24 @@ Notes:
     navigation in the active tab's main frame. Child-frame and background-tab
     navigation does not emit URL messages.
   - Tab messages carry the tab list. CDP browsers (Chrome, Lightpanda) send it
-    at the end of every command and within about a second of a change between
-    commands. Obscura does not report a title a script sets: the list keeps the
-    title the page loaded with until a command switches to that tab. Firefox
-    sends the list about once a second while a client is connected, even if
-    nothing changed, and after every command. WebDriver sessions (Safari, iOS)
-    do not report their tabs.
+    at the end of a command and within about a second of a change between
+    commands. A title a script sets during a command can arrive up to about a
+    second after it. A command refused before it runs, 'fill --sealed' and
+    'get origin' do not send the list. Obscura does not report a title a script
+    sets: the list keeps the title the page loaded with until a command switches
+    to that tab. Firefox sends the list about once a second while a client is
+    connected, even if nothing changed, and after every command. WebDriver
+    sessions (Safari, iOS) do not report their tabs.
   - Lightpanda does not create a tab for a target=_blank link or window.open,
     so those popups never appear in tab messages.
   - If a remote browser takes more than 250 ms to answer, tab messages may show
     a page's address as its title, and miss later titles, until a command
-    switches to that tab, such as 'tab t1'. 'get title' does not update the
-    list.
+    switches to that tab, such as 'tab t1'. That resets the refs and the
+    selected frame, even on the active tab: run 'snapshot' again after it.
+    'get title' does not update the list.
   - In URL and tab messages, [sealed] replaces a value filled with
-    'fill --sealed'.
+    'fill --sealed', unless it is shorter than four characters. The 'result',
+    'console' and 'page_error' messages still carry the value as it is.
   - Frames are delivered latest-first: the newest frame is picked at send
     time, so frames produced during an in-flight write are skipped, never
     queued. Input events dispatch immediately, independent of frame

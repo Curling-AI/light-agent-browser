@@ -350,13 +350,16 @@ pub(super) async fn cdp_event_loop(
                                                     .get("id")
                                                     .and_then(Value::as_str)
                                                     .map(String::from);
-                                                if let Some(url) = frame.get("url").and_then(|v| v.as_str()) {
+                                                let part = |key| frame.get(key).and_then(Value::as_str);
+                                                if let Some(url) = part("url") {
+                                                    // CDP keeps the fragment apart from `url`.
+                                                    let fragment = part("urlFragment").unwrap_or("");
                                                     publish_url(
                                                         &frame_tx,
                                                         &last_tabs,
                                                         &cdp_session_id,
                                                         evt.session_id.as_deref(),
-                                                        url,
+                                                        &format!("{url}{fragment}"),
                                                     )
                                                     .await;
                                                 }
@@ -1416,13 +1419,14 @@ mod tests {
                 "params": {
                     "frame": {
                         "id": "F-MAIN",
-                        "url": "https://active.test/full"
+                        "url": "https://active.test/full",
+                        "urlFragment": "#/orders"
                     }
                 }
             }))
             .unwrap();
         let active = next_message_of_type(&mut harness.messages, "url").await;
-        assert_eq!(active["url"], "https://active.test/full");
+        assert_eq!(active["url"], "https://active.test/full#/orders");
 
         harness
             .events
@@ -1440,7 +1444,7 @@ mod tests {
         expect_no_url(&mut harness.messages).await;
         assert_eq!(
             harness.last_tabs.read().await[0]["url"],
-            "https://active.test/full"
+            "https://active.test/full#/orders"
         );
 
         stop_loop(harness).await;

@@ -107,16 +107,32 @@ fn redacted_forms() -> Vec<String> {
     forms_of(&values)
 }
 
-/// What is searched for: each value as typed and JSON-escaped.
+/// What is searched for: each value as typed and JSON-escaped, with `\n` for
+/// every line break (see [`break_lens`]). An address drops the breaks, a title
+/// makes a run of them one space, and a single-line field cuts those at the end
+/// (the space it may keep for one at the start is not hidden).
 fn forms_of(values: &[String]) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
     for value in values {
         if value.chars().count() < MIN_REDACTED_LEN {
             continue;
         }
-        for form in [value.clone(), json_escaped(value)] {
-            if !form.is_empty() && !forms.contains(&form) {
-                forms.push(form);
+        let value = value.replace("\r\n", "\n").replace('\r', "\n");
+        let lines: Vec<&str> = value.split('\n').filter(|line| !line.is_empty()).collect();
+        let cut = [
+            value.trim_matches('\n').to_string(),
+            lines.join("\n"),
+            lines.concat(),
+        ];
+        let cut = cut
+            .into_iter()
+            .filter(|cut| cut.chars().count() >= MIN_REDACTED_LEN);
+        for value in std::iter::once(value.clone()).chain(cut) {
+            let escaped: Vec<String> = value.split('\n').map(json_escaped).collect();
+            for form in [value, escaped.join("\n")] {
+                if !form.is_empty() && !forms.contains(&form) {
+                    forms.push(form);
+                }
             }
         }
     }
@@ -131,7 +147,8 @@ fn forms_of(values: &[String]) -> Vec<String> {
 /// `ends` is room to work in, kept between calls so that a search does not
 /// allocate.
 fn carried_len(text: &str, form: &str, [ends, next]: &mut [Vec<usize>; 2]) -> Option<usize> {
-    // More than one end only after a `%` that reads both as itself and as `%25`.
+    // More than one end only after a line break, or a `%` that reads both as
+    // itself and as `%25`.
     ends.clear();
     ends.push(0);
     for c in form.chars() {
@@ -141,7 +158,11 @@ fn carried_len(text: &str, form: &str, [ends, next]: &mut [Vec<usize>; 2]) -> Op
             if rest.starts_with(c) || (c == ' ' && rest.starts_with('+')) {
                 next.push(end + c.len_utf8());
             }
-            next.extend(percent_len(rest, c).map(|len| end + len));
+            if c == '\n' {
+                next.extend(break_lens(rest).into_iter().flatten().map(|len| end + len));
+            } else {
+                next.extend(percent_len(rest, c).map(|len| end + len));
+            }
         }
         if next.is_empty() {
             return None;
@@ -153,8 +174,26 @@ fn carried_len(text: &str, form: &str, [ends, next]: &mut [Vec<usize>; 2]) -> Op
     ends.last().copied()
 }
 
+/// The lengths of a line break at the start of `text`: CR, LF, CRLF, or the space
+/// a single-line field makes of it. A form sends CRLF for a break typed as LF.
+fn break_lens(text: &str) -> [Option<usize>; 4] {
+    // Where `form` ends if it is at `at`, each character as itself or encoded.
+    let read = |at: usize, form: &str| {
+        form.chars().try_fold(at, |at, c| {
+            let rest = &text[at..];
+            let len = rest.starts_with(c).then_some(1);
+            Some(at + len.or_else(|| percent_len(rest, c))?)
+        })
+    };
+    let lf = |at| read(at, "\n").or_else(|| read(at, "\\n"));
+    let cr = read(0, "\r").or_else(|| read(0, "\\r"));
+    let space = text.starts_with('+').then_some(1).or_else(|| read(0, " "));
+    [cr, lf(0), cr.and_then(lf), space]
+}
+
 /// The length of `c` percent-encoded at the start of `text`, in either case, as
 /// UTF-8 or as the one byte a windows-1252 page sends.
+#[inline] // The search runs it at every candidate byte.
 fn percent_len(text: &str, c: char) -> Option<usize> {
     let byte = |at: usize| match text.as_bytes().get(at * 3..at * 3 + 3)? {
         [b'%', high, low] => {
@@ -192,8 +231,14 @@ fn redact_with(text: &str, forms: &[String]) -> Option<String> {
     let mut starts = [false; 256];
     starts[usize::from(b'%')] = true;
     for first in forms.iter().filter_map(|form| form.bytes().next()) {
-        starts[usize::from(first)] = true;
-        starts[usize::from(b'+')] |= first == b' ';
+        let bytes: &[u8] = match first {
+            b'\n' => b"\r\n\\ +",
+            b' ' => b" +",
+            _ => &[first],
+        };
+        for byte in bytes {
+            starts[usize::from(*byte)] = true;
+        }
     }
     let mut ends = Default::default();
     let mut out = String::new();
@@ -983,6 +1028,40 @@ pub(crate) mod tests {
             redact_with("p=5%80+ok", &self::forms(&["5€ ok"])).as_deref(),
             Some("p=[sealed]")
         );
+    }
+
+    /// What Chrome 156 and Lightpanda 1.0.6 make of the line breaks in a value.
+    #[test]
+    fn a_value_with_line_breaks_is_redacted_however_they_are_sent() {
+        for typed in ["\nab\n\ncd\n", "\r\nab\r\n\r\ncd\r\n", "\rab\r\rcd\r"] {
+            let forms = forms(&[typed]);
+            for carried in [
+                "\r\nab\r\n\r\ncd\r\n",
+                // A form, a script that encodes, and a mix of both.
+                "%0D%0Aab%0D%0A%0D%0Acd%0D%0A",
+                "%0aab%0a%0acd%0a",
+                "%0D\nab\r%0A%0Dcd\n",
+                // JSON, also inside an address.
+                r"\nab\n\ncd\n",
+                r"\r\nab\r\n\r\ncd\r\n",
+                "%5Cnab%5Cr%5Cn%5Cncd%5Cn",
+                // A single-line field, as a form sends it.
+                "ab++cd",
+                "ab%20%20cd",
+                // A title, and an address a script did not encode.
+                "ab cd",
+                "abcd",
+            ] {
+                assert_eq!(
+                    redact_with(&format!("p={carried};"), &forms).as_deref(),
+                    Some("p=[sealed];"),
+                    "{carried:?} for {typed:?}"
+                );
+            }
+            assert_eq!(redact_with("ab;cd ab%20;cd", &forms), None);
+        }
+        // Too short to search for without the breaks.
+        assert_eq!(redact_with("p=abc", &forms(&["abc\n\n"])), None);
     }
 
     #[test]

@@ -543,7 +543,8 @@ After the fill, the field is sealed:
 - `get value`, `get text`, `get html`, and `get attr` on it are refused with code `sealed`.
 - `eval`, `wait --fn`, `addscript`, and `addinitscript` are refused with code `sealed_page` until the main frame navigates. A sealed field in any frame counts.
 - Screenshots and the screenshot renderer draw it masked.
-- Every response, console message, request log, and HAR, and the stream's tab and URL messages, have the value replaced by `[sealed]`, also URL-encoded, form-encoded, and JSON-escaped. A page that echoes the value after the form posts shows `[sealed]` too. Values shorter than four characters are not searched for.
+- Every response, console message, request log, and HAR, and the titles and addresses in the stream's tab and URL messages, have the value replaced by `[sealed]`, also URL-encoded, form-encoded, and JSON-escaped. A page that echoes the value after the form posts shows `[sealed]` too. Values shorter than four characters are not searched for, and URL-encoded non-ASCII characters are recognized only in UTF-8 and windows-1252.
+- The stream's `result`, `console`, and `page_error` messages still carry the value as it is, so do not show the [stream](/streaming) to anyone who must not see it.
 
 The daemon keeps the value only in memory, until its tab closes. The MCP server has no sealed fill, because the value must come from a trusted caller, never from a model's tool arguments. A script or CDP client that talks to the browser without going through the daemon is not stopped by the seal.
 

@@ -140,7 +140,7 @@ The browser decides when else the list is sent:
   <tbody>
     <tr>
       <td>Chrome, Lightpanda, and other CDP browsers</td>
-      <td>At the end of every command, and on change between commands. A popup, a navigation, a closed tab, or a new title arrives within about a second without a command. A change made while a command runs is sent when that command ends.</td>
+      <td>At the end of a command, and on change between commands. A popup, a navigation, a closed tab, or a new title arrives within about a second without a command. A change made while a command runs is sent when that command ends, but a title a script sets then can arrive up to about a second later. A command refused before it runs, <code>fill --sealed</code>, and <code>get origin</code> do not send the list.</td>
     </tr>
     <tr>
       <td>Obscura</td>
@@ -159,9 +159,9 @@ The browser decides when else the list is sent:
 
 Lightpanda does not create a tab for a `target=_blank` link or `window.open`, so those popups never appear.
 
-If a remote browser takes more than 250 ms to answer, the list may show a page's address as its title, and miss later titles, until a command switches to that tab, such as `tab t1`. `get title` returns the title but does not update the list.
+If a remote browser takes more than 250 ms to answer, the list may show a page's address as its title, and miss later titles, until a command switches to that tab, such as `tab t1`. That resets the refs and the selected frame, even if the tab is already active, so run `snapshot` again after it. `get title` returns the title but does not update the list.
 
-In tab and URL messages, `[sealed]` replaces a value filled with `fill --sealed`.
+In tab and URL messages, `[sealed]` replaces a value filled with `fill --sealed` in the title and the address, unless it is shorter than four characters. The `result`, `console`, and `page_error` messages still carry the value as it is, so do not show the stream to anyone who must not see it.
 
 ### Status messages
 

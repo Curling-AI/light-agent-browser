@@ -502,8 +502,7 @@ async fn handle_ws_client(
     )));
 
     {
-        let guard = client_slot.read().await;
-        let connected = guard.is_some() || firefox_live.read().await.is_some();
+        let connected = client_slot.read().await.is_some() || firefox_live.read().await.is_some();
         let sc = *screencasting.lock().await;
         let vw = *viewport_width.lock().await;
         let vh = *viewport_height.lock().await;
@@ -520,7 +519,8 @@ async fn handle_ws_client(
         });
         let _ = ws_tx.send(Message::Text(status.to_string())).await;
 
-        let tabs = last_tabs.read().await;
+        // Cloned: the daemon waits for this lock while it holds its state.
+        let tabs = last_tabs.read().await.clone();
         if !tabs.is_empty() {
             let _ = ws_tx.send(Message::Text(super::tabs_message(&tabs))).await;
         }
@@ -707,15 +707,16 @@ async fn reader_loop(
                         continue;
                     }
                 }
-                let guard = client_slot.read().await;
-                if let Some(ref client) = *guard {
-                    // Marked inside the guard: only input that reaches CDP
+                // Cloned: the daemon waits for both locks while it holds its state.
+                let client = client_slot.read().await.clone();
+                if let Some(client) = client {
+                    // Marked only here: only input that reaches CDP
                     // counts as activity.
                     if is_user_input_message_type(msg_type) {
                         idle_activity.mark();
                     }
-                    let sid = cdp_session_id.read().await;
-                    dispatch_input(msg_type, &parsed, client, sid.as_deref(), &reply_tx).await;
+                    let sid = cdp_session_id.read().await.clone();
+                    dispatch_input(msg_type, &parsed, &client, sid.as_deref(), &reply_tx).await;
                 }
             }
             Ok(Message::Close(_)) | Err(_) => break,

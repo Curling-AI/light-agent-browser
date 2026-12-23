@@ -59,22 +59,29 @@ pub(crate) async fn sync(state: &mut DaemonState) {
 /// does not hold this up.
 ///
 /// Obscura answers with the title the page had when it loaded, which would undo
-/// a newer one that a command read.
+/// a newer one that a command read, so only its address is taken: it sends no
+/// event for `pushState` or a new fragment.
 // shortcut: a remote browser slower than the deadline keeps the announced title, raise it if one is streamed
-// shortcut: an Obscura attached over CDP reports itself as Chrome and is still read, skip it once it can be told apart
+// shortcut: an Obscura attached over CDP reports itself as Chrome and its title is still taken, keep the known one once it can be told apart
 async fn read_titles(browser: &mut BrowserManager) {
-    if browser.owns_obscura_process() {
-        return;
-    }
     let no_params = json!({});
     let request = browser.client.send_command_typed::<_, GetTargetsResult>(
         "Target.getTargets",
         &no_params,
         None,
     );
-    let Ok(Ok(targets)) = tokio::time::timeout(TITLE_DEADLINE, request).await else {
+    let Ok(Ok(mut targets)) = tokio::time::timeout(TITLE_DEADLINE, request).await else {
         return;
     };
+    if browser.owns_obscura_process() {
+        for page in browser.pages_list() {
+            for target in &mut targets.target_infos {
+                if target.target_id == page.target_id {
+                    target.title.clone_from(&page.title);
+                }
+            }
+        }
+    }
     for target in &targets.target_infos {
         if should_track_target(target) {
             browser.update_page_target_info(target);
@@ -157,6 +164,8 @@ mod tests {
     #[tokio::test]
     async fn titles_are_read_once_a_second_and_a_cleared_one_is_sent() {
         let answers = std::sync::Mutex::new(vec![
+            // A page that is leaving and blocks has no address.
+            target("", "Leaving"),
             target("https://a.test/#next", ""),
             target("https://a.test/", "Own title"),
         ]);
@@ -182,6 +191,54 @@ mod tests {
         let tab = only_message(&mut messages);
         assert_eq!(tab["title"], "");
         assert_eq!(tab["url"], "https://a.test/#next");
+
+        server.sent.lock().await.titles_read = None;
+        sync(&mut state).await;
+        let tab = only_message(&mut messages);
+        assert_eq!(tab["title"], "Leaving");
+        assert_eq!(tab["url"], "https://a.test/#next");
+    }
+
+    /// Input that waits for the page and a client that stops reading hold no
+    /// lock the tick needs: it waits with the daemon's state in hand.
+    #[tokio::test]
+    async fn a_stuck_page_or_client_does_not_hold_up_the_tick() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream};
+
+        let (client, _) = mock_cdp(|_| Ok(json!({ "targetInfos": [] }))).await;
+        let (mut state, _messages) = session(client, 1).await;
+        let server = state.stream_server.clone().unwrap();
+        let address = format!("ws://127.0.0.1:{}", server.port());
+        let (url, asked) = silent_key_server().await;
+        *server.client_slot.write().await = Some(Arc::new(CdpClient::connect(&url).await.unwrap()));
+
+        let (mut ws, _) = tokio_tungstenite::connect_async(&address).await.unwrap();
+        let cut = json!({ "type": "input_read_clipboard", "cut": true });
+        ws.send(Message::Text(cut.to_string())).await.unwrap();
+        while !json!(*asked.lock().unwrap())
+            .to_string()
+            .contains("Runtime.evaluate")
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        change_tab(&mut state, "https://a.test/", "A");
+        tokio::time::timeout(Duration::from_secs(1), sync(&mut state))
+            .await
+            .expect("the tick waited for the page");
+
+        // More than the socket buffers hold, so the greeting stops midway.
+        *server.last_tabs.write().await = vec![json!({ "title": "x".repeat(32 << 20) })];
+        let (mut ws, _) = tokio_tungstenite::connect_async(&address).await.unwrap();
+        assert!(ws.next().await.unwrap().unwrap().is_text());
+        let MaybeTlsStream::Plain(socket) = ws.get_ref() else {
+            panic!("a plain socket")
+        };
+        assert_eq!(socket.peek(&mut [0]).await.unwrap(), 1);
+        change_tab(&mut state, "https://b.test/", "B");
+        tokio::time::timeout(Duration::from_secs(1), sync(&mut state))
+            .await
+            .expect("the tick waited for the client");
     }
 
     #[cfg(unix)]
@@ -190,8 +247,9 @@ mod tests {
         use crate::native::browser::BrowserProcess;
         use crate::native::cdp::obscura::ObscuraProcess;
 
-        let answer =
-            |_: &Value| Ok(json!({ "targetInfos": [target("https://a.test/", "Title at load")] }));
+        let answer = |_: &Value| {
+            Ok(json!({ "targetInfos": [target("https://a.test/#new", "Title at load")] }))
+        };
         let (client, _) = mock_cdp(answer).await;
         let (mut state, mut messages) = session(client, 1).await;
         let (client, _) = mock_cdp(answer).await;
@@ -205,7 +263,9 @@ mod tests {
         state.browser = Some(browser);
         change_tab(&mut state, "https://a.test/", "Title the script set");
         sync(&mut state).await;
-        assert_eq!(only_message(&mut messages)["title"], "Title the script set");
+        let tab = only_message(&mut messages);
+        assert_eq!(tab["title"], "Title the script set");
+        assert_eq!(tab["url"], "https://a.test/#new");
     }
 
     #[tokio::test]

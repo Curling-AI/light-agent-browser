@@ -20066,22 +20066,18 @@ async fn e2e_stream_tabs_hide_a_sealed_value() {
         assert_success(&resp);
         port = get_data(&resp)["port"].as_u64().unwrap_or(port);
     }
-    let connect = || async move {
-        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
-            .await
-            .unwrap()
-            .0
-    };
     let hidden = |tabs: &[Value]| {
         assert!(!json!(tabs).to_string().contains("S3nh"), "{tabs:?}");
         ["title", "url"]
             .iter()
             .all(|key| tabs[0][key].as_str().unwrap().ends_with("/r?p=[sealed]"))
     };
-    let mut ws = connect().await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+        .await
+        .unwrap();
     run_in_page(&state, "document.forms[0].submit()").await;
     tick_until_tabs(&state, &mut ws, "form sent", hidden).await;
-    tick_until_tabs(&state, &mut connect().await, "new client", hidden).await;
+    assert!(hidden(&seeded_stream_tabs(port, 0).await), "new client");
 
     let close = json!({ "id": "99", "action": "close" });
     assert_success(&execute_command(&close, &mut *state.lock().await).await);
