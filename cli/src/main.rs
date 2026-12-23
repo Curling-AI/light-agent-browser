@@ -1205,26 +1205,27 @@ fn dashboard_kill_hint(pid: u32) -> String {
     )
 }
 
+/// Fork: every refusal names the running dashboard's pid and how to stop it
+/// by hand, because on macOS `dashboard stop` cannot identify a dashboard
+/// whose install directory an upgrade or reinstall removed.
 fn dashboard_config_issue(
     pid: u32,
     running: Option<&DashboardConfig>,
     requested: &DashboardConfig,
 ) -> Option<String> {
     let Some(running) = running else {
-        return Some(
-            "Dashboard is already running, but its configuration could not be verified. Run 'agent-browser dashboard stop' before starting it again."
-                .to_string(),
-        );
+        return Some(format!(
+            "Dashboard is already running (pid {pid}), but its configuration could not be verified. Run 'agent-browser dashboard stop' before starting it again. {}",
+            dashboard_kill_hint(pid)
+        ));
     };
     if !running.has_valid_access_token() {
-        return Some(
-            "Dashboard is already running, but its access-token configuration could not be verified. Run 'agent-browser dashboard stop' before starting it again."
-                .to_string(),
-        );
+        return Some(format!(
+            "Dashboard is already running (pid {pid}), but its access-token configuration could not be verified. Run 'agent-browser dashboard stop' before starting it again. {}",
+            dashboard_kill_hint(pid)
+        ));
     }
     if !running.runs_this_version() {
-        // Fork: on macOS `dashboard stop` cannot identify a dashboard whose
-        // install directory an upgrade removed, so the pid is the way out.
         return Some(format!(
             "Dashboard is already running (pid {pid}) from another agent-browser version. Run 'agent-browser dashboard stop' before starting it again. {}",
             dashboard_kill_hint(pid)
@@ -1235,9 +1236,10 @@ fn dashboard_config_issue(
     }
 
     Some(format!(
-        "Dashboard is already running with port {} and {}. Run 'agent-browser dashboard stop' before starting it with different settings.",
+        "Dashboard is already running (pid {pid}) with port {} and {}. Run 'agent-browser dashboard stop' before starting it with different settings. {}",
         running.port,
-        running.allowed_origins_description()
+        running.allowed_origins_description(),
+        dashboard_kill_hint(pid)
     ))
 }
 
@@ -3230,19 +3232,25 @@ mod tests {
             dashboard_config_issue(4242, Some(&equivalent), &requested),
             None
         );
-        assert!(dashboard_config_issue(4242, Some(&changed), &requested).is_some());
-        assert!(dashboard_config_issue(4242, None, &requested).is_some());
-
         let older = DashboardConfig {
             version: None,
             ..DashboardConfig::new(equivalent.port, equivalent.allowed_origins.clone()).unwrap()
         };
-        let issue = dashboard_config_issue(4242, Some(&older), &requested).unwrap();
-        assert!(issue.contains("dashboard stop"), "{issue}");
-        assert!(
-            issue.contains("process 4242 is still agent-browser (check with 'ps -p 4242'"),
-            "{issue}"
-        );
+        let bad_token = DashboardConfig {
+            access_token: None,
+            ..equivalent.clone()
+        };
+        // Fork: every refusal names the running dashboard's pid, since on
+        // macOS `dashboard stop` may not find one whose install was removed.
+        for running in [None, Some(&bad_token), Some(&older), Some(&changed)] {
+            let issue = dashboard_config_issue(4242, running, &requested).unwrap();
+            assert!(issue.contains("(pid 4242)"), "{issue}");
+            assert!(issue.contains("dashboard stop"), "{issue}");
+            assert!(
+                issue.contains("process 4242 is still agent-browser (check with 'ps -p 4242'"),
+                "{issue}"
+            );
+        }
     }
 
     #[test]
