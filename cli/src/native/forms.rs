@@ -1351,6 +1351,7 @@ async fn toggle(control: &mut impl FormControl, want: bool) -> Result<ToggleOutc
         match control.click_hidden_label().await? {
             Some(position) => outcome.position = Some(position),
             None => {
+                control.announce().await;
                 control.call(DOM_CLICK_JS, Vec::new()).await?;
             }
         }
@@ -1767,6 +1768,8 @@ mod tests {
         clickable: bool,
         through_label: bool,
         dom_clicks: usize,
+        /// DOM clicks already made at each announcement.
+        announced: Vec<usize>,
         label_presses: usize,
     }
 
@@ -1779,6 +1782,7 @@ mod tests {
                 clickable: false,
                 through_label: false,
                 dom_clicks: 0,
+                announced: Vec::new(),
                 label_presses: 0,
             }
         }
@@ -1834,6 +1838,10 @@ mod tests {
             Ok(self.label_press)
         }
 
+        async fn announce(&mut self) {
+            self.announced.push(self.dom_clicks);
+        }
+
         fn pressed_through_label(&self) -> bool {
             self.through_label
         }
@@ -1864,6 +1872,7 @@ mod tests {
         let outcome = set_checked(&mut control, true).await.unwrap();
         assert_eq!(control.label_presses, 0);
         assert_eq!(control.dom_clicks, 1);
+        assert_eq!(control.announced, [0], "announced before the click");
         assert!(outcome.warning.is_none());
     }
 

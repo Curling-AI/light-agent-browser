@@ -5449,6 +5449,10 @@ Notes:
   - On Chrome, URL messages follow full-document, History API, and fragment
     navigation in the active tab's main frame. Child-frame and background-tab
     navigation does not emit URL messages.
+  - On Chrome and Lightpanda, an action message precedes each click, typing,
+    key, scroll, snapshot, hover, select, and drag of the agent, with its kind
+    and the target's box in the page's CSS pixels, never the text, key, value,
+    or selector.
   - Frames are delivered latest-first: the newest frame is picked at send
     time, so frames produced during an in-flight write are skipped, never
     queued. Input events dispatch immediately, independent of frame
@@ -5462,10 +5466,11 @@ Notes:
     frames already handed to the transport are delivered in order.
   - Both settings can be declared on the URL instead, which is the only way
     to cover the opening frame: ws://127.0.0.1:<port>/?pacing=ack&maxFps=10
-  - Mouse input uses the page's CSS pixels. Scale points on a displayed
-    frame by that frame's metadata.deviceWidth and metadata.deviceHeight,
-    which carry the real page size. The status message's viewportWidth and
-    viewportHeight are the configured viewport and can differ from it.
+  - Mouse input and action boxes use the page's CSS pixels. On a displayed
+    frame, x * pageScaleFactor / deviceWidth, from that frame's metadata, is
+    the fraction of its width; use deviceHeight for y. The status message's
+    viewportWidth and viewportHeight are the configured viewport and can
+    differ from it.
   - 'screencast_start' and 'screencast_stop' still control explicit CDP screencasts.
   - Streaming is always enabled. Set AGENT_BROWSER_STREAM_PORT to bind to a
     specific port instead of the default OS-assigned port.

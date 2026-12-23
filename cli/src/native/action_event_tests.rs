@@ -124,7 +124,7 @@ impl Watched {
 }
 
 async fn serve(state: &mut DaemonState) {
-    let (server, _) = StreamServer::start_without_client(
+    let (server, slot) = StreamServer::start_without_client(
         0,
         "action-event".to_string(),
         true,
@@ -133,13 +133,18 @@ async fn serve(state: &mut DaemonState) {
     .await
     .unwrap();
     state.stream_server = Some(Arc::new(server));
+    // Frames come from a browser launched later, never from the mock.
+    if state.browser.is_none() {
+        state.stream_client = Some(slot);
+    }
 }
 
 /// A session on a mock page where every lookup finds one element, whose box is
-/// what `measure` answers. Also returns the calls and when the first one that
-/// acts on the page came in, 0 for none.
+/// what `measure` answers, which also runs before each lookup and each release.
+/// Also returns the calls and when the first one that acts on the page came in,
+/// 0 for none.
 async fn mock_state(
-    measure: impl Fn() -> Result<Value, String> + Send + Sync + 'static,
+    measure: impl Fn(&str) -> Result<Value, String> + Send + Sync + 'static,
 ) -> (
     DaemonState,
     Arc<std::sync::Mutex<Vec<Value>>>,
@@ -161,13 +166,22 @@ async fn mock_state(
             std::thread::sleep(Duration::from_millis(20));
         }
         match method {
-            "DOM.getBoxModel" => measure(),
-            // Also the size of the viewport, for commands without a target.
+            "DOM.getBoxModel" => measure(method),
+            // Also the box of the viewport, for commands without a target.
             "Runtime.evaluate" => {
-                Ok(json!({ "result": { "objectId": "node", "type": "object", "value": [30, 40] } }))
+                measure(method)?;
+                Ok(json!({ "result": { "objectId": "node", "type": "object", "value": [0, 0, 30, 40] } }))
             }
+            "Runtime.releaseObject" => measure(method),
+            "DOM.describeNode" => Ok(json!({ "node": { "backendNodeId": 42 } })),
             "Runtime.callFunctionOn" => {
-                Ok(json!({ "result": { "objectId": "node", "type": "object", "value": null } }))
+                let places = script.is_some_and(|js| js.contains("clickPoint"));
+                let value = if places {
+                    json!({ "x": 15, "y": 20 })
+                } else {
+                    Value::Null
+                };
+                Ok(json!({ "result": { "objectId": "node", "type": "object", "value": value } }))
             }
             _ => Ok(json!({})),
         }
@@ -180,7 +194,7 @@ async fn mock_state(
     (state, calls, acted_at)
 }
 
-fn measured() -> Result<Value, String> {
+fn measured(_: &str) -> Result<Value, String> {
     Ok(json!({ "model": { "border": [0, 0, 30, 0, 30, 40, 0, 40] } }))
 }
 
@@ -211,6 +225,11 @@ fn mock_commands() -> Vec<(Value, &'static str)> {
         (json!({ "action": "wheel", "deltaY": 50 }), "scroll"),
         (json!({ "action": "press", "key": "F9" }), "key"),
         (json!({ "action": "keydown", "key": "F9" }), "key"),
+        (json!({ "action": "click", "selector": "#s3l" }), "click"),
+        (
+            json!({ "action": "drag", "source": "#s3l", "target": "#s3l" }),
+            "drag",
+        ),
     ]
 }
 
@@ -255,45 +274,144 @@ async fn an_announcement_precedes_the_input_and_never_carries_it() {
     for (cmd, kind) in mock_commands() {
         acted_at.store(0, Ordering::SeqCst);
         let (_, actions) = session.act(cmd.clone()).await;
-        assert_eq!(actions.len(), 1, "{cmd}: {actions:?}");
-        let action = &actions[0];
+        let messages = if kind == "drag" { 2 } else { 1 };
+        assert_eq!(actions.len(), messages, "{cmd}: {actions:?}");
         let acted_at = acted_at.load(Ordering::SeqCst);
         assert!(
-            action["timestamp"].as_u64().unwrap() <= acted_at,
-            "{cmd}: {action} is after the input at {acted_at}"
+            actions[0]["timestamp"].as_u64().unwrap() <= acted_at,
+            "{cmd}: {actions:?} is after the input at {acted_at}"
         );
-        // The whole message, so any added field or text fails here.
-        assert_eq!(
-            *action,
-            json!({
-                "type": "action",
-                "kind": kind,
-                "box": { "x": 0.0, "y": 0.0, "width": 30.0, "height": 40.0 },
-                "timestamp": action["timestamp"],
-            }),
-            "{cmd}"
-        );
+        for action in &actions {
+            // The whole message, so any added field or text fails here.
+            assert_eq!(
+                *action,
+                json!({
+                    "type": "action",
+                    "kind": kind,
+                    "box": { "x": 0.0, "y": 0.0, "width": 30.0, "height": 40.0 },
+                    "timestamp": action["timestamp"],
+                }),
+                "{cmd}"
+            );
+        }
     }
-    // The focused element of four commands and the one `scroll` names.
+    // The focused element of four commands, the one `scroll` names, and those
+    // the pointer resolves: one for `click`, two for `drag`.
     let calls = calls.lock().unwrap();
     let released = |call: &&Value| call["method"] == "Runtime.releaseObject";
-    assert_eq!(calls.iter().filter(released).count(), 5);
+    assert_eq!(calls.iter().filter(released).count(), 8);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_or_slow_measurement_does_not_fail_the_action() {
-    let slow = || {
-        // Hands this worker's timers over, so the limit fires during the wait.
-        tokio::task::block_in_place(|| std::thread::sleep(Duration::from_secs(1)));
-        measured()
+    let slow = |late: &'static str| {
+        move |method: &str| {
+            if method == late {
+                // Hands this worker's timers over, so the limit fires during the wait.
+                tokio::task::block_in_place(|| std::thread::sleep(Duration::from_secs(1)));
+            }
+            measured(method)
+        }
     };
-    let failing = || Err("no box".to_string());
-    for state in [mock_state(slow).await.0, mock_state(failing).await.0] {
+    let failing = |method: &str| match method {
+        "DOM.getBoxModel" => Err("no box".to_string()),
+        _ => measured(method),
+    };
+    let fill = json!({ "action": "fill", "selector": "#s3l", "value": SECRET });
+    let press = json!({ "action": "press", "key": "F9" });
+    let scroll = json!({ "action": "scroll", "selector": "#s3l", "deltaY": 10 });
+    let click = json!({ "action": "click", "selector": "#s3l" });
+    let drag = json!({ "action": "drag", "source": "#s3l", "target": "#s3l" });
+    // A press point that was placed stands for the box that was not read.
+    let point = Some([15.0, 20.0, 0.0, 0.0]);
+    let whole = Some([0.0, 0.0, 30.0, 40.0]);
+    for (late, mock, commands) in [
+        (
+            true,
+            mock_state(slow("DOM.getBoxModel")).await,
+            vec![
+                (&press, vec![("key", None)]),
+                (&scroll, vec![("scroll", None)]),
+                (&fill, vec![("type", None)]),
+                (&click, vec![("click", point)]),
+                (&drag, vec![("drag", point), ("drag", point)]),
+            ],
+        ),
+        // The handle of a lookup that answers late is released too.
+        (
+            true,
+            mock_state(slow("Runtime.evaluate")).await,
+            vec![
+                (&press, vec![("key", None)]),
+                (&scroll, vec![("scroll", None)]),
+            ],
+        ),
+        // A box already read does not wait for the release.
+        (
+            false,
+            mock_state(slow("Runtime.releaseObject")).await,
+            vec![
+                (&press, vec![("key", whole)]),
+                (&scroll, vec![("scroll", whole)]),
+            ],
+        ),
+        (
+            false,
+            mock_state(failing).await,
+            vec![
+                (&press, vec![("key", None)]),
+                (&scroll, vec![("scroll", None)]),
+                (&fill, vec![("type", None)]),
+                (&click, vec![("click", point)]),
+                (&drag, vec![("drag", point), ("drag", point)]),
+            ],
+        ),
+    ] {
+        let (state, calls, _) = mock;
+        let position = |prefix: &str| {
+            let calls = calls.lock().unwrap();
+            let starts = |call: &Value| call["method"].as_str().unwrap().starts_with(prefix);
+            calls.iter().position(starts)
+        };
         let mut session = Watched::new(state).await;
-        let fill = json!({ "action": "fill", "selector": "#s3l", "value": SECRET });
-        session.expect(fill, &[("type", None)]).await;
-        let press = json!({ "action": "press", "key": "F9" });
-        session.expect(press, &[("key", None)]).await;
+        for (cmd, expected) in commands {
+            calls.lock().unwrap().clear();
+            session.expect(cmd.clone(), &expected).await;
+            if expected[0].0 == "type" {
+                continue; // `fill` owns the handle it measures.
+            }
+            let released = async {
+                while position("Runtime.releaseObject").is_none() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), released)
+                .await
+                .unwrap_or_else(|_| panic!("{cmd}: the handle was not released"));
+            // The mock answers in order: input sent during the wait comes first.
+            if late && expected == [("key", None)] {
+                assert!(position("Input.") < position("Runtime.releaseObject"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_box_that_is_not_finite_is_sent_as_null() {
+    let (state, ..) = mock_state(measured).await;
+    let mut session = Watched::new(state).await;
+    let server = session.state.stream_server.clone().unwrap();
+    for bad in [f64::INFINITY, f64::NAN] {
+        let rect = super::screenshot::Rect {
+            x: 1.0,
+            y: 1.0,
+            width: bad,
+            height: 1.0,
+        };
+        server.broadcast_action("click", Some(&rect));
+        let (_, actions) = session.act(json!({ "action": "keyup", "key": "F9" })).await;
+        assert_eq!(actions.len(), 1, "{actions:?}");
+        assert!(actions[0]["box"].is_null(), "{actions:?}");
     }
 }
 
@@ -311,7 +429,7 @@ async fn without_a_viewer_nothing_is_measured() {
         .any(|call| call["method"] == "Input.insertText"));
     for call in calls.iter() {
         assert_ne!(call["method"], "DOM.getBoxModel");
-        assert!(!call.to_string().contains("contentDocument"), "{call}");
+        assert!(!call.to_string().contains("'activeElement'"), "{call}");
     }
 }
 
@@ -394,6 +512,8 @@ body>*{position:absolute;box-sizing:border-box;margin:0}</style>
 <label for=ghost style='left:120px;top:420px;width:60px;height:20px'>Ghost</label>
 <input id=under type=checkbox style='left:300px;top:420px;width:20px;height:20px'>
 <label for=under style='left:300px;top:420px;width:20px;height:20px'></label>
+<input id=clear type=checkbox style='left:400px;top:420px;width:20px;height:20px;opacity:0'>
+<div style='left:400px;top:420px;width:20px;height:20px;background:teal'></div>
 <div id=from style='left:100px;top:320px;width:50px;height:50px'></div>
 <div id=to style='left:300px;top:320px;width:60px;height:60px'></div>
 <div id=list style='left:500px;top:100px;width:200px;height:150px;overflow:auto'><p style='height:900px'></div>
@@ -419,6 +539,11 @@ async fn e2e_action_event_announces_each_action_with_its_box() {
         (
             json!({ "action": "snapshot", "selector": "#btn" }),
             vec![("read", btn)],
+        ),
+        // Every match the snapshot reads, and nothing for a ref, which it refuses.
+        (
+            json!({ "action": "snapshot", "selector": "#btn, #field" }),
+            vec![("read", Some([100.0, 100.0, 200.0, 130.0]))],
         ),
         (
             json!({ "action": "click", "selector": "#btn" }),
@@ -452,6 +577,11 @@ async fn e2e_action_event_announces_each_action_with_its_box() {
         (
             json!({ "action": "check", "selector": "#under" }),
             vec![("click", Some([310.0, 430.0, 0.0, 0.0]))],
+        ),
+        // Covered and without a label: a DOM click, announced with its own box.
+        (
+            json!({ "action": "check", "selector": "#clear" }),
+            vec![("click", Some([400.0, 420.0, 20.0, 20.0]))],
         ),
         (
             json!({ "action": "getbyrole", "role": "button", "name": "Go", "subaction": "click" }),
@@ -559,6 +689,15 @@ async fn e2e_action_event_announces_each_action_with_its_box() {
         "{actions:?}"
     );
 
+    let (resp, actions) = session
+        .act(json!({ "action": "snapshot", "selector": "@e1" }))
+        .await;
+    assert_eq!(
+        (&resp["success"], actions.len(), &actions[0]["box"]),
+        (&json!(false), 1, &Value::Null),
+        "{actions:?}"
+    );
+
     // Human mode scrolls and moves the pointer on its own path.
     session
         .act(json!({ "action": "evaluate", "script": "scrollTo(0, 0)" }))
@@ -589,6 +728,104 @@ async fn e2e_action_event_announces_each_action_with_its_box() {
         actions[0]["timestamp"].as_f64().unwrap() <= opened,
         "{actions:?} {origin}"
     );
+    session.act(json!({ "action": "close" })).await;
+}
+
+/// A page that lies about its focus neither moves the box nor hangs the key.
+#[tokio::test]
+#[ignore]
+async fn e2e_action_event_survives_a_page_that_fakes_its_focus() {
+    let page = "<!doctype html><body style='margin:0'><form name=activeElement>form</form>
+<input id=field style='position:absolute;box-sizing:border-box;left:100px;top:200px;width:200px;height:30px'>";
+    let url = site(|_| page.to_string(), "").await;
+    let mut session = watched_chrome(&url).await;
+    let press = json!({ "action": "press", "key": "Shift" });
+    session
+        .act(json!({ "action": "focus", "selector": "#field" }))
+        .await;
+    let field = Some([100.0, 200.0, 200.0, 30.0]);
+    session.expect(press.clone(), &[("key", field)]).await;
+
+    for getter in [
+        "const loop = { shadowRoot: {} }; return loop.shadowRoot.activeElement = loop;",
+        "for (;;);",
+    ] {
+        let script = format!(
+            "Object.defineProperty(Document.prototype, 'activeElement', {{ configurable: true, get() {{ {getter} }} }}); 1"
+        );
+        let (resp, _) = session
+            .act(json!({ "action": "evaluate", "script": script }))
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        let pressed = session.expect(press.clone(), &[("key", None)]);
+        tokio::time::timeout(Duration::from_secs(5), pressed)
+            .await
+            .unwrap_or_else(|_| panic!("the key press hung on: {getter}"));
+    }
+
+    let script = "Object.defineProperty(window, 'innerWidth', { get() { for (;;); } }); 1";
+    session
+        .act(json!({ "action": "evaluate", "script": script }))
+        .await;
+    let turned = json!({ "action": "wheel", "deltaY": 1 });
+    let turned = session.expect(turned, &[("scroll", None)]);
+    tokio::time::timeout(Duration::from_secs(5), turned)
+        .await
+        .expect("the wheel hung on the size of the viewport");
+    session.act(json!({ "action": "close" })).await;
+}
+
+/// The documented way to place a box on a frame, on a page the browser zooms out.
+#[tokio::test]
+#[ignore]
+async fn e2e_action_event_box_maps_to_a_scaled_frame() {
+    let page = "<!doctype html><body style='margin:0'><input id=field style='position:absolute;box-sizing:border-box;border:0;left:10%;top:200px;width:20%;height:50px'>";
+    let url = site(|_| page.to_string(), "").await;
+    let mut session = watched_chrome(&url).await;
+    for cmd in [
+        json!({ "action": "viewport", "width": 400, "height": 800, "mobile": true }),
+        json!({ "action": "navigate", "url": url }),
+        json!({ "action": "focus", "selector": "#field" }),
+    ] {
+        session.expect(cmd, &[]).await;
+    }
+    let mut boxes = Vec::new();
+    for cmd in [
+        json!({ "action": "press", "key": "Shift" }),
+        json!({ "action": "snapshot", "selector": "#field" }),
+    ] {
+        let (_, actions) = session.act(cmd).await;
+        boxes.push(actions[0]["box"].clone());
+    }
+    // Repaints until a frame of the zoomed-out page comes.
+    let repaint =
+        "setInterval(() => document.body.style.background = `rgb(${Date.now() % 255},0,0)`, 50); 1";
+    session
+        .act(json!({ "action": "evaluate", "script": repaint }))
+        .await;
+    let zoomed_out = async {
+        loop {
+            let message = session.viewer.next().await.unwrap().unwrap();
+            let message: Value =
+                serde_json::from_str(message.to_text().unwrap()).unwrap_or_default();
+            let scale = message["metadata"]["pageScaleFactor"].as_f64();
+            if message["type"] == "frame" && scale.is_some_and(|scale| scale < 0.9) {
+                return message["metadata"].clone();
+            }
+        }
+    };
+    let frame = tokio::time::timeout(Duration::from_secs(10), zoomed_out)
+        .await
+        .expect("no frame of the zoomed-out page");
+    let of = |value: &Value, key: &str| value[key].as_f64().unwrap();
+    let scale = of(&frame, "pageScaleFactor") / of(&frame, "deviceWidth");
+    for rect in boxes {
+        assert!(
+            (of(&rect, "x") * scale - 0.1).abs() < 0.01
+                && (of(&rect, "width") * scale - 0.2).abs() < 0.01,
+            "{rect} {frame}"
+        );
+    }
     session.act(json!({ "action": "close" })).await;
 }
 

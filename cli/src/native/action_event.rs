@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use super::actions::{DaemonState, FIND_SUBACTION_COMMANDS};
 use super::cdp::client::CdpClient;
+use super::dom_walk::DOM_ACCESS_JS;
 use super::screenshot::{get_box_model_rect_for_object, session_viewport_transform, Rect};
 use super::stream::StreamServer;
 
@@ -90,47 +91,40 @@ pub(super) async fn begin(cmd: &Value, state: &DaemonState) -> Option<Pending> {
         ("mousemove" | "mouse", "hover" | "click") => Some(point(at("x"), at("y"))),
         ("mousedown", _) => Some(point(state.mouse_state.x, state.mouse_state.y)),
         ("keyboard" | "inserttext", _) | (_, "key") => {
-            bounded(focused_box(&mgr.client, page, &state.iframe_sessions)).await
+            let (client, page) = (mgr.client.clone(), page.to_string());
+            to_the_end(async move { focused_box(&client, &page).await }).await
         }
         // Human mode scrolls the element into view first (human.rs).
         ("scroll", _) if selector.is_some() && super::human::enabled() => {
             return Some(Pending::new(server, kind))
         }
-        (_, "scroll" | "read") => {
-            bounded(async {
-                let Some(selector) = selector else {
-                    // shortcut: the whole viewport even with a frame selected,
-                    // measure the frame when a viewer needs to point at it.
-                    let (width, height) =
-                        super::human::viewport_size(&mgr.client, page).await.ok()?;
-                    return Some(Rect {
-                        width,
-                        height,
-                        ..point(0.0, 0.0)
-                    });
-                };
-                let (object_id, session) = super::element::resolve_element_object_id(
-                    &mgr.client,
-                    page,
-                    &state.ref_map,
-                    selector,
-                    &state.iframe_sessions,
-                )
+        (_, "scroll" | "read") => match selector {
+            // shortcut: the whole viewport even with a frame selected, measure
+            // the frame when a viewer needs to point at it.
+            None => {
+                let body = "return [0, 0, innerWidth, innerHeight];";
+                bounded(page_box(&mgr.client, page, body)).await
+            }
+            Some(selector) if kind == "read" => {
+                bounded(snapshot_box(&mgr.client, page, selector)).await
+            }
+            Some(selector) => {
+                let (client, page) = (mgr.client.clone(), page.to_string());
+                let (refs, selector) = (state.ref_map.clone(), selector.to_string());
+                let frames = state.iframe_sessions.clone();
+                to_the_end(async move {
+                    let (object_id, session) = super::element::resolve_element_object_id(
+                        &client, &page, &refs, &selector, &frames,
+                    )
+                    .await
+                    .ok()?;
+                    let rect = object_box(&client, &page, &session, &object_id, &frames).await;
+                    release(&client, &session, &object_id).await;
+                    rect
+                })
                 .await
-                .ok()?;
-                let rect = object_box(
-                    &mgr.client,
-                    page,
-                    &session,
-                    &object_id,
-                    &state.iframe_sessions,
-                )
-                .await;
-                release(&mgr.client, &session, &object_id).await;
-                rect
-            })
-            .await
-        }
+            }
+        },
         _ => return Some(Pending::new(server, kind)),
     };
     server.broadcast_action(kind, rect.as_ref());
@@ -244,6 +238,16 @@ async fn bounded(measurement: impl Future<Output = Option<Rect>>) -> Option<Rect
         .flatten()
 }
 
+/// [`bounded`] for a measurement that opens its own handle. Past the limit the
+/// action goes on and the measurement still runs to its end, where it releases
+/// the handle: cancelling it would leave the element pinned in the page.
+async fn to_the_end(
+    measurement: impl Future<Output = Option<Rect>> + Send + 'static,
+) -> Option<Rect> {
+    let task = tokio::spawn(measurement);
+    bounded(async { task.await.ok().flatten() }).await
+}
+
 async fn to_page(
     client: &CdpClient,
     page: &str,
@@ -270,9 +274,10 @@ async fn object_box(
     to_page(client, page, session, iframe_sessions, rect).await
 }
 
+/// Does not wait for the reply, which would hold back a box already read.
 async fn release(client: &CdpClient, session: &str, object_id: &str) {
     let _ = client
-        .send_command(
+        .send_command_no_wait(
             "Runtime.releaseObject",
             Some(json!({ "objectId": object_id })),
             Some(session),
@@ -280,33 +285,69 @@ async fn release(client: &CdpClient, session: &str, object_id: &str) {
         .await;
 }
 
-/// The focused element, through open shadow roots and same-origin frames. A
-/// frame of another origin stands for whatever is focused inside it.
-const FOCUSED_JS: &str = "(() => {
-    const focused = (root) => {
-        const el = root && root.activeElement;
-        return el && el !== root.body && el !== root.documentElement ? el : null;
-    };
-    let el = focused(document);
-    for (let next = el; next; next = focused(el.shadowRoot) || focused(el.contentDocument)) el = next;
-    return el;
-})()";
-
-async fn focused_box(
-    client: &CdpClient,
-    page: &str,
-    iframe_sessions: &HashMap<String, String>,
-) -> Option<Rect> {
-    let found = client
+/// Evaluates in the page's own world, as selector lookups do: an isolated one
+/// takes another round trip out of [`MEASURE_LIMIT`]. The browser stops a script
+/// that outlives the limit, so a page cannot hang the action behind it.
+async fn evaluate(client: &CdpClient, page: &str, body: &str, by_value: bool) -> Option<Value> {
+    client
         .send_command(
             "Runtime.evaluate",
-            Some(json!({ "expression": FOCUSED_JS })),
+            Some(json!({
+                "expression": format!("(() => {{\n{DOM_ACCESS_JS}{body}\n}})()"),
+                "returnByValue": by_value,
+                "timeout": MEASURE_LIMIT.as_millis() as u64,
+            })),
             Some(page),
         )
         .await
-        .ok()?;
+        .ok()
+        .filter(|found| found.get("exceptionDetails").is_none())
+}
+
+/// The focused element, through open shadow roots and same-origin frames. A
+/// frame of another origin stands for whatever is focused inside it. The depth
+/// is capped because a page can fake an `activeElement` that leads to itself.
+const FOCUSED_JS: &str = "
+    const focused = (root) => {
+        const el = get(root, 'activeElement');
+        return el && el !== get(root, 'body') && el !== get(root, 'documentElement') ? el : null;
+    };
+    let el = focused(document);
+    for (let depth = 0, next = el; next && depth < 100; depth++) {
+        el = next;
+        next = focused(get(el, 'shadowRoot')) || focused(get(el, 'contentDocument'));
+    }
+    return el;";
+
+async fn focused_box(client: &CdpClient, page: &str) -> Option<Rect> {
+    let found = evaluate(client, page, FOCUSED_JS, false).await?;
     let object_id = found.pointer("/result/objectId")?.as_str()?;
-    let rect = object_box(client, page, page, object_id, iframe_sessions).await;
+    let rect = get_box_model_rect_for_object(client, page, object_id).await;
     release(client, page, object_id).await;
-    rect
+    rect.ok()?
+}
+
+/// The box around every element a scoped snapshot reads, found with the
+/// snapshot's own lookup. `None` for a selector the snapshot refuses, as a ref.
+async fn snapshot_box(client: &CdpClient, page: &str, selector: &str) -> Option<Rect> {
+    let body = format!(
+        "const rects = {}.map((el) => call(el, 'getBoundingClientRect')).filter((r) => r.width || r.height);
+    if (!rects.length) return null;
+    const x = Math.min(...rects.map((r) => r.left)), y = Math.min(...rects.map((r) => r.top));
+    return [x, y, Math.max(...rects.map((r) => r.right)) - x, Math.max(...rects.map((r) => r.bottom)) - y];",
+        super::snapshot::outermost_matches_expression(selector)
+    );
+    page_box(client, page, &body).await
+}
+
+/// A box a script computes, as `[x, y, width, height]`.
+async fn page_box(client: &CdpClient, page: &str, body: &str) -> Option<Rect> {
+    let found = evaluate(client, page, body, true).await?;
+    let side = |index: usize| found.pointer("/result/value")?.get(index)?.as_f64();
+    Some(Rect {
+        x: side(0)?,
+        y: side(1)?,
+        width: side(2)?,
+        height: side(3)?,
+    })
 }

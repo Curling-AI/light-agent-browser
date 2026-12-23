@@ -141,16 +141,16 @@ On Chrome and Lightpanda, the server sends an `action` message just before the a
     <tr><td><code>type</code></td><td><code>fill</code>, <code>type</code>, <code>keyboard type</code>, <code>keyboard inserttext</code></td><td>The field, or the focused element</td></tr>
     <tr><td><code>key</code></td><td><code>press</code>, <code>keydown</code></td><td>The focused element</td></tr>
     <tr><td><code>scroll</code></td><td><code>scroll</code>, <code>mouse wheel</code></td><td>The element, or the viewport without a selector</td></tr>
-    <tr><td><code>read</code></td><td><code>snapshot</code></td><td>The element, or the viewport without a selector</td></tr>
+    <tr><td><code>read</code></td><td><code>snapshot</code></td><td>The box around the matched elements, or the viewport without a selector</td></tr>
     <tr><td><code>hover</code></td><td><code>hover</code>, <code>mouse move</code></td><td>The element, or the point the pointer moves to</td></tr>
     <tr><td><code>select</code></td><td><code>select</code></td><td>The field</td></tr>
     <tr><td><code>drag</code></td><td><code>drag</code></td><td>The source in the first message, the destination in the second</td></tr>
   </tbody>
 </table>
 
-`find` sends the kind of the action it runs. `drag` sends two messages. Any other command sends at most one, and none when there is nothing to do, for example `check` on a box that is already checked, or when the target is refused before the action starts.
+`find` sends the kind of the action it runs. `drag` sends two messages. Any other command sends at most one, and none when there is nothing to do, for example `check` on a box that is already checked, or when the target is refused before the action starts. `select`, `scroll`, and `snapshot` can send their message and then refuse the target.
 
-`box` uses the coordinates of [mouse events](#mouse-events): CSS pixels in the page's viewport, including for targets inside iframes. Scale it by the latest frame's `metadata.deviceWidth` and `metadata.deviceHeight` to place it on the displayed frame. A point has a width and height of 0. The box can extend outside the viewport, and it is `null` when nothing has focus or the target could not be measured. On Lightpanda, `box` follows its approximate layout, which can differ from what Chrome draws.
+`box` uses the coordinates of [mouse events](#mouse-events): CSS pixels in the page's viewport, including for targets inside iframes. To place it on the displayed frame, use the latest frame's `metadata`: `x * pageScaleFactor / deviceWidth` is the horizontal position as a fraction of the frame, and `width` scales the same way. Use `deviceHeight` for `y` and `height`. `pageScaleFactor` is not 1 on, for example, an emulated phone showing a page without a viewport meta tag. A point has a width and height of 0. The box can extend outside the viewport, and it is `null` when nothing has focus or the target could not be measured. When a same-origin iframe or one of its ancestors has CSS `zoom`, the box of a target inside it can be off. On Lightpanda, `box` follows its approximate layout, which can differ from what Chrome draws.
 
 The message never includes the text, key, selected value, or selector. The separate `command` message does carry the command's parameters, except for a sealed fill, which sends no `command` message.
 
@@ -160,7 +160,7 @@ A message announces an action and does not confirm it. The action can still fail
 
 Frames are delivered latest-first: the server holds only the newest frame and reads it at send time, so every frame produced while an earlier one is still being written is skipped instead of queued. The application never builds a backlog.
 
-In the default push pacing the transport underneath still can: frames already accepted by the socket are delivered in order, so a client that stops reading entirely drains whatever the kernel buffered before the writer blocked. Ack pacing removes that window (see below). Status, console, and tab messages flow through a separate ordered channel, so they are never replaced by a newer message the way frames are. They are not unconditionally durable: a client that falls far enough behind can lag out of that channel and lose messages, so treat console output as a live feed rather than an audit log.
+In the default push pacing the transport underneath still can: frames already accepted by the socket are delivered in order, so a client that stops reading entirely drains whatever the kernel buffered before the writer blocked. Ack pacing removes that window (see below). Status, tab, URL, console, and action messages flow through a separate ordered channel, so they are never replaced by a newer message the way frames are. They are not unconditionally durable: a client that falls far enough behind can lag out of that channel and lose messages, so treat console output as a live feed rather than an audit log.
 
 Input handling is independent of frame delivery. Each connection reads input on its own task, so clicks and keystrokes dispatch to the browser immediately even while a large frame is mid-write to a slow client. Events go to the browser without waiting for its reply, so a click stays responsive behind a burst of mouse moves, and ordering is preserved.
 
@@ -203,7 +203,7 @@ Under ack pacing one frame is in flight at a time, so the rate is one frame per 
 
 Ack pacing bounds one hop. With a proxy in the path, forward the renderer's acks; acks generated on receipt leave frames queued on the far side.
 
-Acks are cumulative: acknowledging a newer id covers every older one, so a client that skips ids still unblocks delivery. A client that opts in and then stops acknowledging simply stops receiving frames, while status, tabs, url, and console keep flowing. Send `{"type":"config","pacing":"push"}` to return to the default.
+Acks are cumulative: acknowledging a newer id covers every older one, so a client that skips ids still unblocks delivery. A client that opts in and then stops acknowledging simply stops receiving frames, while status, tabs, url, console, and action messages keep flowing. Send `{"type":"config","pacing":"push"}` to return to the default.
 
 `pacing` and `maxFps` are independent and compose: pacing bounds how much is in flight, `maxFps` bounds the rate. A preview on a constrained link usually wants both.
 
@@ -221,7 +221,7 @@ Send input events to control the browser remotely. Mouse, keyboard, and touch in
 
 ### Mouse events
 
-Mouse coordinates are CSS pixels in the page. To map a point on the displayed frame, scale it by the latest frame's `metadata.deviceWidth` and `metadata.deviceHeight`, which carry the page's real size. Do not scale by `viewportWidth` and `viewportHeight` from the status message: that is the configured viewport, and the browser's actual content area can be smaller.
+Mouse coordinates are CSS pixels in the page. To map a point on the displayed frame, use the latest frame's `metadata`: `x` is the point's horizontal fraction of the frame times `deviceWidth / pageScaleFactor`, and `y` is its vertical fraction times `deviceHeight / pageScaleFactor`. Do not scale by `viewportWidth` and `viewportHeight` from the status message: that is the configured viewport, and the browser's actual content area can be smaller.
 
 ```json
 // Click

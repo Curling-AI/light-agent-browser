@@ -485,10 +485,7 @@ pub async fn scroll(
     Ok(json!({ "scrolled": true }))
 }
 
-pub(super) async fn viewport_size(
-    client: &CdpClient,
-    session_id: &str,
-) -> Result<(f64, f64), String> {
+async fn viewport_size(client: &CdpClient, session_id: &str) -> Result<(f64, f64), String> {
     let result = client
         .send_command(
             "Runtime.evaluate",

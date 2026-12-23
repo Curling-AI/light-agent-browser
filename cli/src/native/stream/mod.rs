@@ -693,6 +693,8 @@ impl StreamServer {
         kind: &'static str,
         rect: Option<&crate::native::screenshot::Rect>,
     ) {
+        // A frame of another origin can fake the size its box is scaled by.
+        let rect = rect.filter(|r| [r.x, r.y, r.width, r.height].iter().all(|n| n.is_finite()));
         let msg = json!({
             "type": "action",
             "kind": kind,
