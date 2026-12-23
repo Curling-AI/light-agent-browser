@@ -74,7 +74,7 @@ Upstream files carry small, self-contained hooks:
 - `scripts/link-native.js`: accepts `light-agent-browser` as the package directory for pnpm shims and Windows shims
 - `scripts/check-version-sync.js`: skips the check that `package.json` lists every `@agent-browser/cli-*` package
 - `.github/workflows/release.yml`: moves the binaries into `bin/` and verifies them instead of staging and publishing the platform packages; publishes as `light-agent-browser` and never publishes the `@agent-browser` scope
-- `.github/workflows/ci.yml`: the global install job packs `light-agent-browser` with the binary in `bin/`; the native e2e job installs Chrome on pull requests too, to run `e2e_stream_cast` before the Firefox tests, and `cli/.config/nextest.toml` gives that test all the threads; the two Firefox steps have `if: ${{ !cancelled() }}`, so that a failed Chrome step does not skip them
+- `.github/workflows/ci.yml`: the global install job packs `light-agent-browser` with the binary in `bin/`; the native e2e job installs Chrome on pull requests too, to run `e2e_stream_cast` before the Firefox steps, and `cli/.config/nextest.toml` gives that test all the threads; the two Firefox steps have `if: ${{ !cancelled() }}`, so that a failed Chrome step does not skip them
 - `test/launcher.test.mjs`: a pnpm shim test under the `light-agent-browser` package directory
 - Documentation: `README.md` (upstream's short README with the fork's sections), `skill-data/core/`, `docs/content/docs/`, and `docs/tests/fixtures/docs-edits.json`, which lists the fork's rewrites of upstream doc sentences (the stream token ones are under `/commands`, `/configuration`, `/installation` and `/streaming`) so the docs route tests accept them
 

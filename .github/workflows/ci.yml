@@ -339,6 +339,14 @@ jobs:
             | tar xz -C "$RUNNER_TEMP/obscura"
           echo "OBSCURA_BIN=$RUNNER_TEMP/obscura/obscura" >> "$GITHUB_ENV"
 
+      # Fork: the only test that runs the screencast pause against real Chrome.
+      # Before Install Firefox, whose failure would skip it.
+      - name: Run screencast pause e2e test
+        if: github.event_name == 'pull_request'
+        env:
+          RUST_MIN_STACK: 8388608
+        run: cargo nextest run --cargo-profile ci-test --manifest-path cli/Cargo.toml --run-ignored only e2e_stream_cast
+
       # Fork: a failed Chrome step must not skip the Firefox tests.
       - name: Install Firefox
         if: ${{ !cancelled() }}
@@ -355,14 +363,6 @@ jobs:
           AGENT_BROWSER_TEST_CDP_TIMEOUT_MS: 2000
           AGENT_BROWSER_TEST_PROBE_TIMEOUT_MS: 500
         run: cargo nextest run --cargo-profile ci-test --manifest-path cli/Cargo.toml --run-ignored only --test-threads 4 --no-fail-fast -E 'test(e2e) - test(e2e_firefox)'
-
-      # Fork: the only test that runs the screencast pause against real Chrome.
-      # Before Firefox, whose failure would skip it.
-      - name: Run screencast pause e2e test
-        if: github.event_name == 'pull_request'
-        env:
-          RUST_MIN_STACK: 8388608
-        run: cargo nextest run --cargo-profile ci-test --manifest-path cli/Cargo.toml --run-ignored only e2e_stream_cast
 
       - name: Run Firefox e2e tests
         if: ${{ !cancelled() }}

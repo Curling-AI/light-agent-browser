@@ -79,8 +79,8 @@ impl ScreencastConfig {
     fn parse(quality: Option<&str>, max_width: Option<&str>, max_height: Option<&str>) -> Self {
         let d = Self::default();
         // CDP types these as signed, so a value past i32::MAX makes it reject
-        // the whole command. The caller discards that error, so the stream
-        // would stop with no frames and no signal.
+        // the whole command. The value would stay the same in every retry, so
+        // no frame would ever arrive.
         let dimension = |v: Option<&str>| {
             v.and_then(|s| s.trim().parse::<u32>().ok())
                 .filter(|n| *n > 0 && *n <= i32::MAX as u32)
