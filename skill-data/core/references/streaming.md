@@ -68,14 +68,14 @@ Every message is JSON text with a `type` field.
 - `tabs`: the current tab list, sent on connect when tabs are known. The browser decides when else it is sent:
   - Chrome, Lightpanda, and other CDP browsers: at the end of a command, and on change between commands. A popup, a navigation, a closed tab, or a new title arrives within about a second without a command. A change made while a command runs is sent when that command ends, but a title a script sets then can arrive up to about a second later. A command refused before it runs, `fill --sealed`, and `get origin` do not send the list. Lightpanda does not create a tab for a `target=_blank` link or `window.open`, so those popups never appear. If a remote browser takes more than 250 ms to answer, the list may show a page's address as its title, and miss later titles, until a command switches to that tab, such as `tab t1`. That resets the refs and the selected frame, even if the tab is already active, so run `snapshot` again after it. `get title` returns the title but does not update the list.
   - Obscura: as other CDP browsers, except that a title a script sets is not reported. The list keeps the title the page loaded with until a command switches to that tab.
-  - Firefox: about once a second while a client is connected, even if nothing changed, and after every command.
+  - Firefox: about once a second while a client is connected, even if nothing changed, and at the end of a command.
   - WebDriver sessions (Safari, iOS): the tabs are not reported.
 - `url`: on Chrome, full-document, History API, and fragment navigation in the active tab's main frame. Child-frame and background-tab navigation is ignored.
 - `console`: console events.
 
-In `tabs` and `url` messages, `[sealed]` replaces a value filled with `fill --sealed` in the title and the address, unless it is shorter than four characters. The `result`, `console`, and `page_error` messages still carry the value as it is, so do not show the stream to anyone who must not see it.
+In `tabs` and `url` messages, `[sealed]` replaces a value filled with `fill --sealed` in the title and the address, except for the values the search does not find, such as those with fewer than four characters ([commands.md](commands.md) lists them). The value is forgotten when the tab it was filled in closes, when the session closes, or when the daemon restarts, so another tab that still has it in its address shows it again. The `result`, `console`, and `page_error` messages still carry the value as it is, and a `clipboard` message still carries part of it if only that part was selected, so do not show the stream to anyone who must not see it.
 
-Status, tabs, url, and console travel on an ordered channel: they are delivered in order and are never replaced by a newer message the way frames are. They are not unconditionally durable. A client that falls far enough behind can lag out of that channel and lose messages it never saw, so treat console output as a live feed, not an audit log.
+Status, tabs, url, and console travel on an ordered channel: they are delivered in order and are never replaced by a newer message the way frames are. They are not unconditionally durable. A client that falls far enough behind can lag out of that channel and lose messages it never saw, so treat console output as a live feed, not an audit log. A client that lost messages gets the current tab list again.
 
 ## Messages from the client
 

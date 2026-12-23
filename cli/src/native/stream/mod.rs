@@ -722,11 +722,10 @@ impl StreamServer {
     /// Broadcast the current tab list so the dashboard can render a tab bar.
     /// Also caches the list so newly connected WebSocket clients receive it immediately.
     pub async fn broadcast_tabs(&self, tabs: &[Value]) {
-        {
-            let mut guard = self.last_tabs.write().await;
-            *guard = redacted_tabs(tabs);
-        }
-        let _ = self.frame_tx.send(tabs_message(tabs));
+        let shown = redacted_tabs(tabs);
+        let message = tabs_message(&shown);
+        *self.last_tabs.write().await = shown;
+        let _ = self.frame_tx.send(message);
     }
 
     pub async fn bind_cdp_session_and_broadcast_tabs(
@@ -734,18 +733,20 @@ impl StreamServer {
         session_id: Option<String>,
         tabs: &[Value],
     ) {
+        let shown = redacted_tabs(tabs);
+        let message = tabs_message(&shown);
         let mut session_guard = self.cdp_session_id.write().await;
         let mut tabs_guard = self.last_tabs.write().await;
         let session_changed = *session_guard != session_id;
         *session_guard = session_id;
-        *tabs_guard = redacted_tabs(tabs);
+        *tabs_guard = shown;
         self.sent.lock().await.tabs = tabs.to_vec();
         // New WebSocket clients seed themselves from the frame watch before
         // they notify the CDP loop. Never let that seed belong to another tab.
         if session_changed {
             self.frame_watch.send_replace(None);
         }
-        let _ = self.frame_tx.send(tabs_message(tabs));
+        let _ = self.frame_tx.send(message);
         drop(tabs_guard);
         drop(session_guard);
         self.client_notify.notify_one();
@@ -769,10 +770,11 @@ pub(super) fn redacted_tabs(tabs: &[Value]) -> Vec<Value> {
     tabs
 }
 
+/// The `tabs` message for a list that is already redacted.
 fn tabs_message(tabs: &[Value]) -> String {
     json!({
         "type": "tabs",
-        "tabs": redacted_tabs(tabs),
+        "tabs": tabs,
         "timestamp": timestamp_ms(),
     })
     .to_string()
@@ -1032,6 +1034,63 @@ mod tests {
         assert_eq!(redacted_tabs(&[tab]), [shown]);
     }
 
+    #[tokio::test]
+    async fn a_client_that_fell_behind_gets_the_current_tabs() {
+        let idle = Arc::new(IdleActivity::new());
+        let (server, _slot) = StreamServer::start_without_client(0, "lag".into(), true, idle)
+            .await
+            .unwrap();
+        let deadline = std::time::Duration::from_secs(5);
+        let read = |mut ws: WsClient| async move {
+            let next = tokio::time::timeout(deadline, ws.next()).await;
+            let text = next.expect("no message").unwrap().unwrap().into_text();
+            let message: Value = serde_json::from_str(&text.unwrap()).unwrap();
+            (ws, message)
+        };
+        let tab = json!({ "tabId": "t2", "title": "S3cr3t" });
+        let hidden = json!([{ "tabId": "t2", "title": "[sealed]" }]);
+        for (current, expected) in [(vec![tab], hidden), (Vec::new(), json!([]))] {
+            // More than the socket buffers hold, so the server stops in it.
+            *server.last_tabs.write().await = vec![json!({ "title": "x".repeat(15 << 20) })];
+            let (mut ws, _status) = read(connect_client(server.port()).await).await;
+            let tokio_tungstenite::MaybeTlsStream::Plain(socket) = ws.get_ref() else {
+                panic!("a plain socket")
+            };
+            let mut byte = [0];
+            let started = tokio::time::timeout(deadline, socket.peek(&mut byte)).await;
+            assert_eq!(started.expect("no greeting").unwrap(), 1);
+
+            tokio::time::timeout(deadline, server.broadcast_tabs(&current))
+                .await
+                .expect("the daemon waited for the client");
+            // Sealed after the list was stored.
+            crate::native::sealed::tests::seal_here("S3cr3t");
+            // As many as the channel holds, so the list above is dropped.
+            for n in 1..=64 {
+                let _ = server
+                    .frame_tx
+                    .send(json!({ "type": "console", "n": n }).to_string());
+            }
+            let mut shown = Value::Null;
+            loop {
+                let message;
+                (ws, message) = read(ws).await;
+                if message["type"] == "tabs" {
+                    shown = message["tabs"].clone();
+                }
+                if message["n"] == 64 {
+                    break;
+                }
+            }
+            // Not printed: the stale list is 15 MB.
+            assert!(
+                shown == expected,
+                "a stale list, or one with the sealed value"
+            );
+        }
+        server.shutdown().await;
+    }
+
     /// One thread, so the server sees the values this test seals.
     #[tokio::test]
     async fn sealed_values_stay_out_of_the_stored_tab_list() {
@@ -1067,12 +1126,17 @@ mod tests {
             assert!(api.contains("tabId"), "{api}");
             greeting + &api
         };
+        let served = || async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), served())
+                .await
+                .expect("no tab list was served")
+        };
         let tabs = [json!({ "tabId": "t1", "title": "Hi kept S3cr3t",
             "url": "https://a.test/?p=kept%20S3cr3t" })];
 
         // Sealed after the list was stored.
         server.broadcast_tabs(&tabs).await;
-        assert!(messages.recv().await.unwrap().contains("S3cr3t"));
+        assert!(messages.try_recv().unwrap().contains("S3cr3t"));
         seal_here("kept S3cr3t");
         let seen = served().await;
         assert!(!seen.contains("S3cr3t"), "{seen}");
@@ -1086,7 +1150,7 @@ mod tests {
             } else {
                 server.broadcast_tabs(&tabs).await;
             }
-            let sent = messages.recv().await.unwrap();
+            let sent = messages.try_recv().unwrap();
             assert!(!sent.contains("S3cr3t"), "{sent}");
             SEALED_HERE.take();
             let seen = served().await;

@@ -519,10 +519,11 @@ async fn handle_ws_client(
         });
         let _ = ws_tx.send(Message::Text(status.to_string())).await;
 
-        // Cloned: the daemon waits for this lock while it holds its state.
+        // Fork: cloned, the daemon waits for this lock while it holds its state.
         let tabs = last_tabs.read().await.clone();
         if !tabs.is_empty() {
-            let _ = ws_tx.send(Message::Text(super::tabs_message(&tabs))).await;
+            let message = super::tabs_message(&super::redacted_tabs(&tabs));
+            let _ = ws_tx.send(Message::Text(message)).await;
         }
     }
 
@@ -573,8 +574,16 @@ async fn handle_ws_client(
                             break;
                         }
                     }
+                    // Fork: a dropped `tabs` or `url` is not sent again. The list
+                    // goes out even when empty, since the client may still show
+                    // tabs. An older `tabs` left in the channel cannot be the last
+                    // word: the message for this list is behind it.
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        continue;
+                        let tabs = last_tabs.read().await.clone();
+                        let message = super::tabs_message(&super::redacted_tabs(&tabs));
+                        if ws_tx.send(Message::Text(message)).await.is_err() {
+                            break;
+                        }
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
@@ -707,7 +716,7 @@ async fn reader_loop(
                         continue;
                     }
                 }
-                // Cloned: the daemon waits for both locks while it holds its state.
+                // Fork: cloned, the daemon waits for both locks while it holds its state.
                 let client = client_slot.read().await.clone();
                 if let Some(client) = client {
                     // Marked only here: only input that reaches CDP
@@ -951,15 +960,15 @@ async fn dispatch_input(
                 // Run cut inline and atomically so subsequent focus/selection
                 // input events cannot overtake it; frame delivery runs on its
                 // own task and stays unblocked.
-                let reply = eval_clipboard_selection(client, session_id, true).await;
-                let _ = reply_tx.try_send(reply.to_string());
+                let reply = clipboard_reply(client, session_id, true).await;
+                let _ = reply_tx.try_send(reply);
             } else {
                 let client = Arc::clone(client);
                 let sid = session_id.map(str::to_string);
                 let reply_tx = reply_tx.clone();
                 tokio::spawn(async move {
-                    let reply = eval_clipboard_selection(&client, sid.as_deref(), false).await;
-                    let _ = reply_tx.try_send(reply.to_string());
+                    let reply = clipboard_reply(&client, sid.as_deref(), false).await;
+                    let _ = reply_tx.try_send(reply);
                 });
             }
         }
@@ -979,6 +988,17 @@ async fn dispatch_input(
         "status" => {}
         _ => {}
     }
+}
+
+/// Fork: the selection without the sealed values it holds (sealed.rs).
+async fn clipboard_reply(client: &CdpClient, session_id: Option<&str>, cut: bool) -> String {
+    let mut reply = eval_clipboard_selection(client, session_id, cut).await;
+    for key in ["text", "error"] {
+        if let Some(text) = reply.get_mut(key) {
+            crate::native::sealed::redact_tree(text);
+        }
+    }
+    reply.to_string()
 }
 
 async fn eval_clipboard_selection(
@@ -1544,6 +1564,35 @@ mod tests {
 
         let oversized = "x".repeat(MAX_INSERT_TEXT_BYTES + 1);
         assert_eq!(validated_insert_text(&json!({ "text": oversized })), None);
+    }
+
+    #[tokio::test]
+    async fn a_sealed_value_stays_out_of_what_a_client_copies_or_cuts() {
+        crate::native::sealed::tests::seal_here("clipboard");
+        let (client, _) = crate::native::actions::tests::mock_cdp(|request| {
+            let text = "a clipboard b";
+            let cut = request["params"]["expression"] == READ_SELECTION_FOR_CUT_SCRIPT;
+            let value = if cut {
+                json!({ "text": text, "editable": false })
+            } else {
+                json!(text)
+            };
+            Ok(json!({ "result": { "value": value } }))
+        })
+        .await;
+        let client = Arc::new(client);
+        let (reply_tx, mut reply_rx) = mpsc::channel(4);
+        for cut in [false, true] {
+            let copy = json!({ "cut": cut });
+            dispatch_input("input_read_clipboard", &copy, &client, None, &reply_tx).await;
+            let reply = tokio::time::timeout(Duration::from_secs(5), reply_rx.recv())
+                .await
+                .expect("no clipboard reply")
+                .unwrap();
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            let shown = json!({ "type": "clipboard", "text": "a [sealed] b" });
+            assert_eq!(reply, shown, "cut: {cut}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -6,6 +6,7 @@ import { ArrowLeft, ArrowRight, Camera, Circle, FileCode, Maximize, Moon, Rotate
 import { cn } from "@/lib/utils";
 import { execCommand, sessionArgs } from "@/lib/exec";
 import { getSessionStreamUrl } from "@/lib/dashboard-routes";
+import { hasSealedPart } from "@/lib/sealed-address";
 import {
   createRightClickGuardState,
   mapCanvasPointToViewport,
@@ -146,7 +147,6 @@ export function Viewport() {
   const canvasAreaRef = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
   const [addressValue, setAddressValue] = useState(url);
-  const [addressError, setAddressError] = useState("");
   const [navigating, setNavigating] = useState(false);
   const [canvasArea, setCanvasArea] = useState({ width: 0, height: 0 });
   const [customDialogOpen, setCustomDialogOpen] = useState(false);
@@ -173,7 +173,7 @@ export function Viewport() {
 
   useEffect(() => {
     setAddressValue(url);
-    setAddressError("");
+    addressRef.current?.setCustomValidity("");
   }, [url]);
 
   useEffect(() => {
@@ -202,9 +202,12 @@ export function Viewport() {
 
   const handleNavigate = useCallback(async () => {
     if (!addressValue.trim() || navigating) return;
-    // The stream replaces a sealed value with this mark.
-    if (addressValue.includes("[sealed]")) {
-      setAddressError("Part of this address is hidden, so it cannot be opened. Enter a full address.");
+    // Fork: the stream hides sealed values.
+    if (hasSealedPart(addressValue)) {
+      addressRef.current?.setCustomValidity(
+        "Part of this address is hidden, so it cannot be opened. Enter a full address.",
+      );
+      addressRef.current?.reportValidity();
       return;
     }
 
@@ -587,11 +590,9 @@ export function Viewport() {
                 ref={addressRef}
                 type="text"
                 value={addressValue}
-                aria-invalid={addressError !== ""}
-                aria-describedby={addressError ? "address-error" : undefined}
                 onChange={(e) => {
                   setAddressValue(e.target.value);
-                  setAddressError("");
+                  e.target.setCustomValidity("");
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
@@ -650,14 +651,6 @@ export function Viewport() {
                 <TooltipContent side="bottom"><p>{recording ? "Stop recording" : "Record"}</p></TooltipContent>
               </Tooltip>
             </TooltipProvider>
-          </div>
-          {/* Always in the page: a live region that appears with its text is not announced. */}
-          <div
-            id="address-error"
-            aria-live="polite"
-            className={cn(addressError && "shrink-0 px-3 pb-1.5 text-[10px] text-destructive")}
-          >
-            {addressError}
           </div>
           <Separator />
         </>

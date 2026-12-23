@@ -1,8 +1,10 @@
 //! Fork: keeps the stream's `tabs` message current between commands.
 //!
-//! The end of every command broadcasts the tab list. A popup, a navigation, or a
-//! title change that happens on its own reaches the daemon's list through the
-//! 100 ms background tick, and `sync` broadcasts it from there.
+//! The end of a command broadcasts the tab list, unless the command was refused
+//! before it ran or `sealed::gate` answered it (`fill --sealed`, `get origin`). A
+//! popup, a navigation, or a title change that happens on its own reaches the
+//! daemon's list through the 100 ms background tick, and `sync` broadcasts it
+//! from there.
 
 use std::time::{Duration, Instant};
 
@@ -216,12 +218,17 @@ mod tests {
         let (mut ws, _) = tokio_tungstenite::connect_async(&address).await.unwrap();
         let cut = json!({ "type": "input_read_clipboard", "cut": true });
         ws.send(Message::Text(cut.to_string())).await.unwrap();
-        while !json!(*asked.lock().unwrap())
-            .to_string()
-            .contains("Runtime.evaluate")
-        {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        let deadline = Duration::from_secs(5);
+        tokio::time::timeout(deadline, async {
+            while !json!(*asked.lock().unwrap())
+                .to_string()
+                .contains("Runtime.evaluate")
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the clipboard request did not reach the page");
         change_tab(&mut state, "https://a.test/", "A");
         tokio::time::timeout(Duration::from_secs(1), sync(&mut state))
             .await
@@ -230,11 +237,13 @@ mod tests {
         // More than the socket buffers hold, so the greeting stops midway.
         *server.last_tabs.write().await = vec![json!({ "title": "x".repeat(32 << 20) })];
         let (mut ws, _) = tokio_tungstenite::connect_async(&address).await.unwrap();
-        assert!(ws.next().await.unwrap().unwrap().is_text());
+        let status = tokio::time::timeout(deadline, ws.next()).await;
+        assert!(status.expect("no status").unwrap().unwrap().is_text());
         let MaybeTlsStream::Plain(socket) = ws.get_ref() else {
             panic!("a plain socket")
         };
-        assert_eq!(socket.peek(&mut [0]).await.unwrap(), 1);
+        let peeked = tokio::time::timeout(deadline, socket.peek(&mut [0])).await;
+        assert_eq!(peeked.expect("no tab list").unwrap(), 1);
         change_tab(&mut state, "https://b.test/", "B");
         tokio::time::timeout(Duration::from_secs(1), sync(&mut state))
             .await

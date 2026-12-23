@@ -15,15 +15,16 @@
 //! - script on the page (`eval`, `wait --fn` and the like) is refused with the
 //!   code `sealed_page` until the main frame navigates;
 //! - screenshots and the renderer draw it masked;
-//! - every response the daemon gives, a HAR it writes, a value a flow records
-//!   and the tabs and address the stream sends have the value replaced,
-//!   literally and in the URL and JSON encodings a form submission or a log
-//!   carries it in.
+//! - every response the daemon gives, a HAR it writes, a value a flow records,
+//!   the tabs and address the stream sends and what a stream client copies or
+//!   cuts have the value replaced, literally and in the URL and JSON encodings a
+//!   form submission or a log carries it in.
 //!
-//! The values live only in this process's memory, until their tab closes.
+//! The values live only in this process's memory, until the tab they were filled
+//! in closes or the session does.
 //! Hooks: `actions.rs` (`execute_command` gate and redaction, HAR, flow
-//! values), `stream/` (tab list and address), `snapshot.rs`, `render/mod.rs`,
-//! `element.rs` (password values), `commands.rs` (`get origin`,
+//! values), `stream/` (tab list, address and clipboard), `snapshot.rs`,
+//! `render/mod.rs`, `element.rs` (password values), `commands.rs` (`get origin`,
 //! `fill --sealed`), `main.rs` (stdin), `output.rs`, `mcp.rs`.
 
 use std::collections::{HashMap, HashSet};
@@ -41,11 +42,12 @@ pub(crate) const FIELD_ORIGIN_ACTION: &str = "fieldorigin";
 pub(crate) const SEALED_ATTR: &str = "data-agent-browser-sealed";
 
 /// What replaces a sealed value in a response, a HAR, a flow, or the tabs and
-/// address the stream sends.
+/// address the stream sends. The dashboard looks for it (`sealed-address.ts`).
 pub(crate) const REDACTED: &str = "[sealed]";
 
 /// Values shorter than this are not searched for: a one- or two-character
-/// value would blank unrelated text everywhere.
+/// value would blank unrelated text everywhere. Line breaks do not count, since
+/// one also matches a space and may be dropped.
 const MIN_REDACTED_LEN: usize = 4;
 
 pub(crate) const CODE_SEALED: &str = "sealed";
@@ -114,20 +116,15 @@ fn redacted_forms() -> Vec<String> {
 fn forms_of(values: &[String]) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
     for value in values {
-        if value.chars().count() < MIN_REDACTED_LEN {
+        let kept = value.chars().filter(|c| !matches!(c, '\r' | '\n'));
+        if kept.count() < MIN_REDACTED_LEN {
             continue;
         }
         let value = value.replace("\r\n", "\n").replace('\r', "\n");
         let lines: Vec<&str> = value.split('\n').filter(|line| !line.is_empty()).collect();
-        let cut = [
-            value.trim_matches('\n').to_string(),
-            lines.join("\n"),
-            lines.concat(),
-        ];
-        let cut = cut
-            .into_iter()
-            .filter(|cut| cut.chars().count() >= MIN_REDACTED_LEN);
-        for value in std::iter::once(value.clone()).chain(cut) {
+        let trimmed = value.trim_matches('\n').to_string();
+        let (joined, dropped) = (lines.join("\n"), lines.concat());
+        for value in [value, trimmed, joined, dropped] {
             let escaped: Vec<String> = value.split('\n').map(json_escaped).collect();
             for form in [value, escaped.join("\n")] {
                 if !form.is_empty() && !forms.contains(&form) {
@@ -1060,8 +1057,6 @@ pub(crate) mod tests {
             }
             assert_eq!(redact_with("ab;cd ab%20;cd", &forms), None);
         }
-        // Too short to search for without the breaks.
-        assert_eq!(redact_with("p=abc", &forms(&["abc\n\n"])), None);
     }
 
     #[test]
@@ -1091,7 +1086,7 @@ pub(crate) mod tests {
 
     #[test]
     fn short_values_are_not_searched_for() {
-        assert!(forms(&["ab", "x"]).is_empty());
+        assert!(forms(&["ab", "x", "12\r\n", "\nabc\n\n"]).is_empty());
         assert_eq!(forms(&["1234"]), vec!["1234".to_string()]);
     }
 

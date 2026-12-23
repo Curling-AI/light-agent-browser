@@ -1010,8 +1010,9 @@ mod tests {
         let message = next_message_of_type(&mut harness.messages, "url").await;
         assert_eq!(message["url"], "https://active.test/#[sealed]");
         assert_eq!(harness.last_tabs.read().await[0]["url"], message["url"]);
-        harness.shutdown.send(true).unwrap();
-        harness.task.await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), stop_loop(harness))
+            .await
+            .expect("the loop did not stop");
     }
 
     #[tokio::test]
