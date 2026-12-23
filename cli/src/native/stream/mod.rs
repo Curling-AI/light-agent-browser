@@ -419,10 +419,25 @@ impl StreamServer {
     }
 
     /// Override the cached screencast state for explicit CLI start/stop commands.
-    pub async fn set_screencasting(&self, active: bool) {
-        self.cast.explicit.store(active, Ordering::SeqCst);
+    ///
+    /// Fork: `owner` is the CDP session of an explicit start, `None` for a stop.
+    /// The lock is held from before `command` until its result is registered, so
+    /// the CDP loop, which also starts and stops the capture, does nothing in
+    /// between.
+    pub(crate) async fn set_screencasting(
+        &self,
+        owner: Option<&str>,
+        command: impl std::future::Future<Output = Result<(), String>>,
+    ) -> Result<(), String> {
         let mut guard = self.screencasting.lock().await;
-        *guard = active;
+        // Between two frames Chrome would accept a start that the pause then undoes.
+        if owner.is_some() && *guard && self.cast.fps().is_some() {
+            return Err("Screencast already active".to_string());
+        }
+        command.await?;
+        self.cast.set_explicit(owner);
+        *guard = owner.is_some();
+        Ok(())
     }
 
     /// Update and broadcast the recording state.
