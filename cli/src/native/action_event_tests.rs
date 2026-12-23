@@ -14,6 +14,7 @@ use super::actions::{execute_command, tests::mock_cdp, DaemonState};
 use super::browser::BrowserManager;
 use super::policy::{ActionPolicy, ConfirmActions};
 use super::stream::{timestamp_ms, StreamServer};
+use crate::test_utils::EnvGuard;
 
 const SECRET: &str = "S3cret-sentinel";
 
@@ -173,7 +174,13 @@ async fn mock_state(
                 Ok(json!({ "result": { "objectId": "node", "type": "object", "value": [0, 0, 30, 40] } }))
             }
             "Runtime.releaseObject" => measure(method),
-            "DOM.describeNode" => Ok(json!({ "node": { "backendNodeId": 42 } })),
+            "DOM.resolveNode" => {
+                measure(method)?;
+                Ok(json!({ "object": { "objectId": "node", "type": "object" } }))
+            }
+            "DOM.getContentQuads" => Ok(json!({ "quads": [[0, 0, 30, 0, 30, 40, 0, 40]] })),
+            "DOM.getNodeForLocation" => Ok(json!({ "frameId": "main", "backendNodeId": 42 })),
+            "Page.getFrameTree" => Ok(json!({ "frameTree": { "frame": { "id": "main" } } })),
             "Runtime.callFunctionOn" => {
                 let places = script.is_some_and(|js| js.contains("clickPoint"));
                 let value = if places {
@@ -189,8 +196,18 @@ async fn mock_state(
     .await;
     let mut browser = BrowserManager::for_test(client, String::new());
     browser.seed_page("page");
-    let mut state = DaemonState::new();
+    let mut state = {
+        // Other tests set the variables this reads.
+        let _env = EnvGuard::new(&[]);
+        DaemonState::new()
+    };
     state.browser = Some(browser);
+    // Targets are refs: a selector, or a scroll without one, also reads the
+    // active frame, which is global to the process, so a test running next to
+    // this one could change it.
+    state
+        .ref_map
+        .add("e1".to_string(), Some(42), "button", "Go", None);
     (state, calls, acted_at)
 }
 
@@ -201,11 +218,11 @@ fn measured(_: &str) -> Result<Value, String> {
 fn mock_commands() -> Vec<(Value, &'static str)> {
     vec![
         (
-            json!({ "action": "fill", "selector": "#s3l", "value": SECRET }),
+            json!({ "action": "fill", "selector": "@e1", "value": SECRET }),
             "type",
         ),
         (
-            json!({ "action": "type", "selector": "#s3l", "text": SECRET }),
+            json!({ "action": "type", "selector": "@e1", "text": SECRET }),
             "type",
         ),
         (
@@ -214,20 +231,19 @@ fn mock_commands() -> Vec<(Value, &'static str)> {
         ),
         (json!({ "action": "inserttext", "text": SECRET }), "type"),
         (
-            json!({ "action": "select", "selector": "#s3l", "values": [SECRET] }),
+            json!({ "action": "select", "selector": "@e1", "values": [SECRET] }),
             "select",
         ),
         (
-            json!({ "action": "scroll", "selector": "#s3l", "amount": 50 }),
+            json!({ "action": "scroll", "selector": "@e1", "amount": 50 }),
             "scroll",
         ),
-        (json!({ "action": "scroll", "amount": 50 }), "scroll"),
         (json!({ "action": "wheel", "deltaY": 50 }), "scroll"),
         (json!({ "action": "press", "key": "F9" }), "key"),
         (json!({ "action": "keydown", "key": "F9" }), "key"),
-        (json!({ "action": "click", "selector": "#s3l" }), "click"),
+        (json!({ "action": "click", "selector": "@e1" }), "click"),
         (
-            json!({ "action": "drag", "source": "#s3l", "target": "#s3l" }),
+            json!({ "action": "drag", "source": "@e1", "target": "@e1" }),
             "drag",
         ),
     ]
@@ -295,11 +311,11 @@ async fn an_announcement_precedes_the_input_and_never_carries_it() {
             );
         }
     }
-    // The focused element of four commands, the one `scroll` names, and those
-    // the pointer resolves: one for `click`, two for `drag`.
+    // The focused element of four commands and the one `scroll` names. The
+    // other targets are measured through the handle of the action itself.
     let calls = calls.lock().unwrap();
     let released = |call: &&Value| call["method"] == "Runtime.releaseObject";
-    assert_eq!(calls.iter().filter(released).count(), 8);
+    assert_eq!(calls.iter().filter(released).count(), 5);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -317,11 +333,11 @@ async fn a_failed_or_slow_measurement_does_not_fail_the_action() {
         "DOM.getBoxModel" => Err("no box".to_string()),
         _ => measured(method),
     };
-    let fill = json!({ "action": "fill", "selector": "#s3l", "value": SECRET });
+    let fill = json!({ "action": "fill", "selector": "@e1", "value": SECRET });
     let press = json!({ "action": "press", "key": "F9" });
-    let scroll = json!({ "action": "scroll", "selector": "#s3l", "deltaY": 10 });
-    let click = json!({ "action": "click", "selector": "#s3l" });
-    let drag = json!({ "action": "drag", "source": "#s3l", "target": "#s3l" });
+    let scroll = json!({ "action": "scroll", "selector": "@e1", "deltaY": 10 });
+    let click = json!({ "action": "click", "selector": "@e1" });
+    let drag = json!({ "action": "drag", "source": "@e1", "target": "@e1" });
     // A press point that was placed stands for the box that was not read.
     let point = Some([15.0, 20.0, 0.0, 0.0]);
     let whole = Some([0.0, 0.0, 30.0, 40.0]);
@@ -341,10 +357,12 @@ async fn a_failed_or_slow_measurement_does_not_fail_the_action() {
         (
             true,
             mock_state(slow("Runtime.evaluate")).await,
-            vec![
-                (&press, vec![("key", None)]),
-                (&scroll, vec![("scroll", None)]),
-            ],
+            vec![(&press, vec![("key", None)])],
+        ),
+        (
+            true,
+            mock_state(slow("DOM.resolveNode")).await,
+            vec![(&scroll, vec![("scroll", None)])],
         ),
         // A box already read does not wait for the release.
         (
@@ -377,8 +395,8 @@ async fn a_failed_or_slow_measurement_does_not_fail_the_action() {
         for (cmd, expected) in commands {
             calls.lock().unwrap().clear();
             session.expect(cmd.clone(), &expected).await;
-            if expected[0].0 == "type" {
-                continue; // `fill` owns the handle it measures.
+            if !["key", "scroll"].contains(&expected[0].0) {
+                continue; // Measured through the handle of the action itself.
             }
             let released = async {
                 while position("Runtime.releaseObject").is_none() {
