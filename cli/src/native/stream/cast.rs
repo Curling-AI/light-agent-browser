@@ -39,12 +39,11 @@ pub(crate) struct CastDemands {
     clients: std::sync::Mutex<Vec<Weak<AtomicU32>>>,
     /// The CDP session of an explicit `screencast_start`. It runs only while no
     /// client is connected: the stream ends it, and refuses one next to a client.
-    explicit: std::sync::Mutex<Option<String>>,
-    /// Held from the decision to start or stop an explicit screencast, or to take
-    /// over from one, until Chrome answers and the result is registered. The
-    /// `screencasting` flag has a lock of its own, which nobody holds during that
-    /// wait, so a browser that went silent does not block who only reads the flag.
-    pub(super) order: Mutex<()>,
+    /// Locked from the decision to start or stop one, or to take over from it,
+    /// until Chrome answers. The `screencasting` flag has a lock of its own, which
+    /// nobody holds during that wait, so a browser that went silent does not block
+    /// who only reads the flag.
+    pub(super) explicit: Mutex<Option<String>>,
 }
 
 impl CastDemands {
@@ -54,20 +53,6 @@ impl CastDemands {
         clients.retain(|client| client.strong_count() > 0);
         clients.push(Arc::downgrade(&demand));
         demand
-    }
-
-    pub(super) fn set_explicit(&self, session_id: Option<&str>) {
-        *self.explicit.lock().unwrap_or_else(|e| e.into_inner()) = session_id.map(String::from);
-    }
-
-    pub(super) fn is_explicit(&self, session_id: &str) -> bool {
-        let explicit = self.explicit.lock().unwrap_or_else(|e| e.into_inner());
-        explicit.as_deref() == Some(session_id)
-    }
-
-    fn take_explicit(&self) -> Option<String> {
-        let mut explicit = self.explicit.lock().unwrap_or_else(|e| e.into_inner());
-        explicit.take()
     }
 
     /// The rate that satisfies every client, or `None` to never pause.
@@ -93,11 +78,11 @@ pub(super) async fn end_capture(
     demands: &CastDemands,
     next: bool,
 ) {
-    let _order = demands.order.lock().await;
+    let mut explicit = demands.explicit.lock().await;
     let active = std::mem::replace(&mut *screencasting.lock().await, next);
-    let explicit = demands.take_explicit();
+    let explicit_session = explicit.take();
     if active {
-        let session_id = explicit.as_deref().or(session_id);
+        let session_id = explicit_session.as_deref().or(session_id);
         let stop = client.send_command_no_params("Page.stopScreencast", session_id);
         let _ = stop.await;
     }
@@ -110,6 +95,8 @@ pub(super) struct Pacer {
     params: Value,
     demands: Arc<CastDemands>,
     paused: bool,
+    /// Chrome accepted the last start.
+    accepted: bool,
     /// The wait before the next start, if Chrome refuses this one.
     refused: Duration,
     /// When the last start was sent. Rates count from start to start, so the
@@ -137,6 +124,7 @@ impl Pacer {
             demands,
             // The first `resume` starts the capture.
             paused: true,
+            accepted: false,
             refused: REFUSED,
             started: Instant::now(),
             due: None,
@@ -151,9 +139,9 @@ impl Pacer {
     // the frame interval, and the real rate then falls below `maxFps`; keep the
     // capture on if a provider needs the full rate.
     pub(super) async fn after_frame(&mut self, data: &str, cast: Option<i64>) {
-        // A frame that was already on its way when the pause began says nothing
-        // about the start that follows, which Chrome may have refused.
-        if self.paused || (cast.is_some() && cast == self.ended) {
+        // A frame of an earlier capture says nothing about the last start, which
+        // still has to be repeated if Chrome refused it.
+        if self.paused || !self.accepted || (cast.is_some() && cast == self.ended) {
             return;
         }
         self.due = None;
@@ -225,7 +213,8 @@ impl Pacer {
         let start = self
             .client
             .send_command("Page.startScreencast", params, session_id);
-        let wait = if start.await.is_ok() {
+        self.accepted = start.await.is_ok();
+        let wait = if self.accepted {
             self.refused = REFUSED;
             NO_FRAME
         } else {

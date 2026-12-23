@@ -16496,23 +16496,22 @@ async fn handle_screencast_start(cmd: &Value, state: &mut DaemonState) -> Result
         max_height,
     );
     match state.stream_server {
-        Some(ref server) => server.set_screencasting(&session_id, true, start).await?,
+        Some(ref server) => {
+            server.set_screencasting(&session_id, true, start).await?;
+            server
+                .broadcast_status(
+                    true,
+                    true,
+                    max_width as u32,
+                    max_height as u32,
+                    &state.engine,
+                )
+                .await;
+        }
         None => {
             start.await?;
             state.screencasting = Some(session_id);
         }
-    }
-
-    if let Some(ref server) = state.stream_server {
-        server
-            .broadcast_status(
-                true,
-                true,
-                max_width as u32,
-                max_height as u32,
-                &state.engine,
-            )
-            .await;
     }
 
     Ok(json!({ "started": true }))
@@ -16527,18 +16526,17 @@ async fn handle_screencast_stop(state: &mut DaemonState) -> Result<Value, String
 
     let stop = stream::stop_screencast(&mgr.client, session_id);
     match state.stream_server {
-        Some(ref server) => server.set_screencasting(session_id, false, stop).await?,
+        Some(ref server) => {
+            server.set_screencasting(session_id, false, stop).await?;
+            let (vw, vh) = server.viewport().await;
+            server
+                .broadcast_status(true, false, vw, vh, &state.engine)
+                .await;
+        }
         None => {
             stop.await?;
             state.screencasting = None;
         }
-    }
-
-    if let Some(ref server) = state.stream_server {
-        let (vw, vh) = server.viewport().await;
-        server
-            .broadcast_status(true, false, vw, vh, &state.engine)
-            .await;
     }
 
     Ok(json!({ "stopped": true }))

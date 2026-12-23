@@ -430,16 +430,16 @@ impl StreamServer {
         start: bool,
         command: impl std::future::Future<Output = Result<(), String>>,
     ) -> Result<(), String> {
-        let _order = self.cast.order.lock().await;
+        let mut explicit = self.cast.explicit.lock().await;
         if start && (self.has_clients().await || self.is_screencasting().await) {
             // Between two frames of the stream, Chrome itself would accept it.
             return Err("Screencast already active".to_string());
         }
-        if !start && !self.cast.is_explicit(session_id) {
+        if !start && explicit.as_deref() != Some(session_id) {
             return Err("No screencast active".to_string());
         }
         command.await?;
-        self.cast.set_explicit(start.then_some(session_id));
+        *explicit = start.then(|| session_id.to_string());
         *self.screencasting.lock().await = start;
         Ok(())
     }

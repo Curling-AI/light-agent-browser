@@ -5,3 +5,8 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = 'test(e2e_firefox)'
 threads-required = "num-test-threads"
+
+# Fork: compares frame counts over windows of one second.
+[[profile.default.overrides]]
+filter = 'test(e2e_stream_cast)'
+threads-required = "num-test-threads"
