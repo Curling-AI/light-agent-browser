@@ -1,6 +1,5 @@
 use serde_json::{json, Value};
 use std::collections::VecDeque;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use tokio::sync::{broadcast, watch, Mutex, RwLock};
@@ -9,7 +8,7 @@ use crate::native::cdp::client::CdpClient;
 use crate::native::cdp::types::{session_matches, CdpEvent, ExceptionThrownEvent};
 use crate::native::network;
 
-use super::cast::{CastDemands, Pacer};
+use super::cast::{end_capture, CastDemands, Pacer};
 use super::timestamp_ms;
 
 /// Capture time of a screencast frame, in epoch milliseconds.
@@ -183,27 +182,15 @@ pub(super) async fn cdp_event_loop(
                 let mut pacer = Pacer::new(
                     Arc::clone(&client_arc),
                     session_id.clone(),
-                    cast_params.clone(),
+                    cast_params,
                     Arc::clone(&cast),
                     Arc::clone(&screencasting),
                 );
-                if supports_screencast {
-                    let started = client_arc
-                        .send_command(
-                            "Page.startScreencast",
-                            Some(cast_params),
-                            session_id.as_deref(),
-                        )
-                        .await;
-                    if started.is_err() {
-                        pacer.retry();
-                    }
-                }
-
                 {
                     let mut sc = screencasting.lock().await;
                     *sc = supports_screencast;
                 }
+                pacer.resume(&mut event_rx, &mut queued_events).await;
 
                 let rec = *recording.lock().await;
                 let status = json!({
@@ -287,13 +274,7 @@ pub(super) async fn cdp_event_loop(
                                 // The next client must not be seeded with the
                                 // page as this one left it.
                                 frame_watch.send_replace(None);
-                                if supports_screencast {
-                                    let _ = client_arc
-                                        .send_command_no_params("Page.stopScreencast", session_id.as_deref())
-                                        .await;
-                                }
-                                let mut sc = screencasting.lock().await;
-                                *sc = false;
+                                end_capture(&client_arc, session_id.as_deref(), &screencasting, &cast).await;
                                 break;
                             }
                             let client_changed = {
@@ -313,13 +294,7 @@ pub(super) async fn cdp_event_loop(
                                 // client cannot receive a frame from the old
                                 // tab or viewport while the new cast starts.
                                 frame_watch.send_replace(None);
-                                if supports_screencast {
-                                    let _ = client_arc
-                                        .send_command_no_params("Page.stopScreencast", session_id.as_deref())
-                                        .await;
-                                }
-                                let mut sc = screencasting.lock().await;
-                                *sc = false;
+                                end_capture(&client_arc, session_id.as_deref(), &screencasting, &cast).await;
                                 if !client_changed {
                                     preserve_queued_non_frame_events(
                                         &mut event_rx,
@@ -546,30 +521,26 @@ pub(super) async fn cdp_event_loop(
                                     }
                                 }
                                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                                Err(broadcast::error::RecvError::Closed) => break,
+                                Err(broadcast::error::RecvError::Closed) => {
+                                    cast.set_explicit(None);
+                                    break;
+                                }
                             }
                         }
                     }
                 }
-                // Leaving the loop ended any explicit screencast as well.
-                cast.explicit.store(false, Ordering::SeqCst);
             } else {
                 carried_events = None;
                 drop(guard);
             }
         } else {
             carried_events = None;
-            let was_screencasting = *screencasting.lock().await;
-            if was_screencasting {
-                if let Some(ref client) = *guard {
-                    let session_id = cdp_session_id.read().await.clone();
-                    let _ = client
-                        .send_command_no_params("Page.stopScreencast", session_id.as_deref())
-                        .await;
-                }
-                let mut sc = screencasting.lock().await;
-                *sc = false;
-                cast.explicit.store(false, Ordering::SeqCst);
+            if let Some(ref client) = *guard {
+                let session_id = cdp_session_id.read().await.clone();
+                end_capture(client, session_id.as_deref(), &screencasting, &cast).await;
+            } else {
+                *screencasting.lock().await = false;
+                cast.set_explicit(None);
             }
             drop(guard);
         }
@@ -847,6 +818,7 @@ mod tests {
         client_notify: Arc<tokio::sync::Notify>,
         client_count: Arc<Mutex<usize>>,
         cast: Arc<CastDemands>,
+        screencasting: Arc<Mutex<bool>>,
         shutdown: watch::Sender<bool>,
         task: tokio::task::JoinHandle<()>,
         methods: Arc<Mutex<Vec<String>>>,
@@ -883,6 +855,7 @@ mod tests {
         let client_notify = Arc::new(tokio::sync::Notify::new());
         let client_count = Arc::new(Mutex::new(1));
         let cast = Arc::new(CastDemands::default());
+        let screencasting = Arc::new(Mutex::new(false));
         let cdp_session_id = Arc::new(RwLock::new(active_session.map(String::from)));
         let viewport_width = Arc::new(Mutex::new(1280));
         let last_tabs = Arc::new(RwLock::new(vec![
@@ -896,7 +869,7 @@ mod tests {
             Arc::new(super::super::ScreencastConfig::default()),
             client_slot,
             client_notify.clone(),
-            Arc::new(Mutex::new(false)),
+            screencasting.clone(),
             client_count.clone(),
             cast.clone(),
             cdp_session_id.clone(),
@@ -919,6 +892,7 @@ mod tests {
             client_notify,
             client_count,
             cast,
+            screencasting,
             shutdown,
             task,
             methods,
@@ -1624,7 +1598,7 @@ mod tests {
         publish_frame_and_wait(&mut harness, "S-1", 3, "c").await;
         casts.push(STOP);
         expect_casts(&harness, &casts).await;
-        harness.cast.explicit.store(true, Ordering::SeqCst);
+        harness.cast.set_explicit(Some("S-1"));
         harness.client_notify.notify_one();
         settle().await;
         publish_frame_and_wait(&mut harness, "S-1", 4, "d").await;
@@ -1642,6 +1616,7 @@ mod tests {
         let mut queued = VecDeque::new();
         let cast = Arc::new(CastDemands::default());
         let mut pacer = Pacer::new(client, None, json!({}), cast, Arc::new(Mutex::new(true)));
+        pacer.resume(&mut events, &mut queued).await;
         pacer.update(json!({ "quality": 20 }));
         let due = futures_util::poll!(std::pin::pin!(pacer.due()));
         assert!(due.is_ready(), "an old frame could cancel this start");
@@ -1660,42 +1635,53 @@ mod tests {
         assert_eq!(queued[0].method, "Page.frameNavigated");
         let mut casts = methods.lock().await.clone();
         casts.retain(|method| method.contains("Screencast "));
-        let expected = ["Page.stopScreencast null", "Page.startScreencast null"];
-        assert_eq!(casts, expected);
+        let (start, stop) = ("Page.startScreencast null", "Page.stopScreencast null");
+        assert_eq!(casts, [start, stop, start]);
     }
 
     #[tokio::test]
     async fn test_explicit_start_during_after_frame_is_not_stopped() {
         let (client, _events, methods) = mock_cdp("F-MAIN").await;
+        let mut events = client.subscribe();
         let cast = Arc::new(CastDemands::default());
         let _demand = cast.register(capped(5));
-        let active = Arc::new(Mutex::new(false));
-        let mut pacer = Pacer::new(client, None, json!({}), cast.clone(), active.clone());
-        let mut guard = active.lock().await;
+        let active = Arc::new(Mutex::new(true));
+        let session = Some("S-1".to_string());
+        let mut pacer = Pacer::new(client, session, json!({}), cast.clone(), active.clone());
+        pacer.resume(&mut events, &mut VecDeque::new()).await;
+        let guard = active.lock().await;
         let frame = tokio::spawn(async move { pacer.after_frame("a", Some(1)).await });
         settle().await;
-        cast.explicit.store(true, Ordering::SeqCst);
-        *guard = true;
+        cast.set_explicit(Some("S-1"));
         drop(guard);
         frame.await.unwrap();
         settle().await;
-        let sent = methods.lock().await.clone();
-        assert!(sent.is_empty(), "{sent:?}");
+        let mut casts = methods.lock().await.clone();
+        casts.retain(|method| method.contains("Screencast "));
+        assert_eq!(casts, [START]);
     }
 
     #[tokio::test]
     async fn test_explicit_screencast_survives_a_client_that_connects() {
         // Set before the loop, which shares this thread, runs for the first time.
-        let harness = start_loop(Some("S-REFUSED"), "F-MAIN").await;
-        harness.cast.explicit.store(true, Ordering::SeqCst);
+        let harness = start_loop(Some("S-1"), "F-MAIN").await;
+        harness.cast.set_explicit(Some("S-1"));
         settle().await;
-        navigate(&harness, "S-REFUSED");
+        navigate(&harness, "S-1");
         settle().await;
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(6)).await;
         tokio::time::resume();
         settle().await;
-        expect_casts(&harness, &[r#"Page.startScreencast "S-REFUSED""#]).await;
+        expect_casts(&harness, &[]).await;
+
+        // One that starts in the next tab before the loop sees the switch.
+        harness.cast.set_explicit(Some("S-2"));
+        *harness.cdp_session_id.write().await = Some("S-2".to_string());
+        harness.client_notify.notify_one();
+        settle().await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        expect_casts(&harness, &[STOP]).await;
         harness.task.abort();
     }
 
@@ -1729,7 +1715,7 @@ mod tests {
         let mut harness = start_loop(Some("S-1"), "F-MAIN").await;
         next_message_of_type(&mut harness.messages, "status").await;
         // The tab switch ends this one, so it must not hold back the retry.
-        harness.cast.explicit.store(true, Ordering::SeqCst);
+        harness.cast.set_explicit(Some("S-1"));
         *harness.cdp_session_id.write().await = Some("S-REFUSED".to_string());
         harness.client_notify.notify_one();
         next_message_of_type(&mut harness.messages, "status").await;
@@ -1764,6 +1750,9 @@ mod tests {
             let cleared = tokio::time::timeout(std::time::Duration::from_secs(1), cleared).await;
             assert!(cleared.is_ok(), "the loop waited for the browser");
             assert!(harness.frames.borrow().is_none(), "stale frame kept");
+            settle().await;
+            let ending = harness.screencasting.try_lock().is_err();
+            assert!(ending, "an explicit start now would be forgotten");
             harness
                 .events
                 .send(json!({ "method": "Test.release" }))
@@ -1785,6 +1774,7 @@ mod tests {
                 mock_cdp_with_rebind_events("F-MAIN", std::time::Duration::ZERO, 1).await;
             let mut harness = start_loop_with_client(Some("S-1"), client, events, methods).await;
             next_message_of_type(&mut harness.messages, "status").await;
+            publish_frame_and_wait(&mut harness, "S-1", 1, "first").await;
             let demand = harness.cast.register(capped(max_fps));
             harness.client_notify.notify_one();
             loop_barrier(&mut harness).await;
@@ -1805,7 +1795,7 @@ mod tests {
             assert!(!harness.frames.has_changed().unwrap(), "old frame shown");
 
             // An explicit screencast keeps its own encoding.
-            harness.cast.explicit.store(true, Ordering::SeqCst);
+            harness.cast.set_explicit(Some("S-1"));
             demand.lock().unwrap().quality = Some(30);
             harness.client_notify.notify_one();
             settle().await;

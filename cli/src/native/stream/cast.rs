@@ -12,7 +12,6 @@
 //! frames in the old encoding are dropped between the two.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -42,9 +41,9 @@ pub(crate) struct CastDemands {
     /// One per connection. The connection owns it, so an aborted one withdraws
     /// its demand too.
     clients: std::sync::Mutex<Vec<Weak<Demand>>>,
-    /// An explicit `screencast_start` owns the capture, with its own format and
-    /// size, until the CDP loop starts one again.
-    pub(super) explicit: AtomicBool,
+    /// The CDP session whose capture belongs to an explicit `screencast_start`,
+    /// with its own format and size, until the CDP loop ends it.
+    explicit: std::sync::Mutex<Option<String>>,
 }
 
 type Demand = std::sync::Mutex<ClientConfig>;
@@ -66,11 +65,17 @@ impl CastDemands {
             .collect()
     }
 
+    pub(super) fn set_explicit(&self, session_id: Option<&str>) {
+        *self.explicit.lock().unwrap_or_else(|e| e.into_inner()) = session_id.map(String::from);
+    }
+
+    pub(super) fn is_explicit(&self, session_id: Option<&str>) -> bool {
+        let explicit = self.explicit.lock().unwrap_or_else(|e| e.into_inner());
+        explicit.is_some() && explicit.as_deref() == session_id
+    }
+
     /// The rate that satisfies every client, or `None` to never pause.
     pub(crate) fn fps(&self) -> Option<u32> {
-        if self.explicit.load(Ordering::SeqCst) {
-            return None;
-        }
         let configs = self.configs().into_iter();
         let caps = configs.map(|config| match config.max_fps {
             0 => u32::MAX,
@@ -96,6 +101,25 @@ impl CastDemands {
             "maxHeight": height.map(|height| height.unwrap_or(vh)).max(),
             "everyNthFrame": 1,
         })
+    }
+}
+
+/// Ends the capture of a session, an explicit one too. The lock is held until the
+/// reply, so a `screencast_start` in between is not forgotten. One that already
+/// runs in the next session keeps its owner.
+pub(super) async fn end_capture(
+    client: &CdpClient,
+    session_id: Option<&str>,
+    screencasting: &Mutex<bool>,
+    demands: &CastDemands,
+) {
+    let mut active = screencasting.lock().await;
+    if std::mem::take(&mut *active) {
+        let stop = client.send_command_no_params("Page.stopScreencast", session_id);
+        let _ = stop.await;
+    }
+    if demands.is_explicit(session_id) {
+        demands.set_explicit(None);
     }
 }
 
@@ -132,7 +156,8 @@ impl Pacer {
             params,
             demands,
             screencasting,
-            paused: false,
+            // The first `resume` starts the capture.
+            paused: true,
             started: Instant::now(),
             due: None,
             last: String::new(),
@@ -142,8 +167,9 @@ impl Pacer {
 
     /// Pauses after a published frame, unless the page is still, a client wants
     /// every frame, or `screencast_stop` ended the capture.
-    // shortcut: a remote browser adds a round trip to each cycle, so the real
-    // rate falls below `maxFps`; discount it if a provider needs the full rate.
+    // shortcut: on a remote browser the round trips can make a cycle longer than
+    // the frame interval, and the real rate then falls below `maxFps`; keep the
+    // capture on if a provider needs the full rate.
     pub(super) async fn after_frame(&mut self, data: &str, cast: Option<i64>) {
         // A frame that was already on its way when the pause began says nothing
         // about the start that follows, which Chrome may have refused.
@@ -153,9 +179,10 @@ impl Pacer {
         self.due = None;
         // Held from the check to the stop: an explicit start in between would be
         // stopped, and nothing would start it again.
-        let screencasting = Arc::clone(&self.screencasting);
-        let active = screencasting.lock().await;
-        let Some(fps) = self.demands.fps().filter(|_| self.last != data) else {
+        let active = self.screencasting.lock().await;
+        let explicit = self.demands.is_explicit(self.session_id.as_deref());
+        let wanted = self.demands.fps();
+        let Some(fps) = wanted.filter(|_| !explicit && self.last != data) else {
             return;
         };
         self.last = data.to_string();
@@ -169,11 +196,6 @@ impl Pacer {
             self.ended = cast;
             self.due = Some(self.started + Duration::from_secs(1) / fps);
         }
-    }
-
-    /// Schedules another start, after Chrome refused one.
-    pub(super) fn retry(&mut self) {
-        self.due = Some(Instant::now() + REFUSED);
     }
 
     /// Restarts the capture when the clients' demands change its encoding.
@@ -212,10 +234,10 @@ impl Pacer {
     ) {
         self.due = None;
         let repeated = !std::mem::take(&mut self.paused);
-        // Held while sending, so no start follows the stop of `screencast_stop`.
-        let screencasting = Arc::clone(&self.screencasting);
-        let active = screencasting.lock().await;
-        if *active && !self.demands.explicit.load(Ordering::SeqCst) {
+        // Held while sending. An explicit start or stop holds it until it is
+        // registered, so none is in flight here.
+        let active = self.screencasting.lock().await;
+        if *active && !self.demands.is_explicit(self.session_id.as_deref()) {
             if repeated {
                 // Chrome refuses to start a screencast that is still active. Its
                 // reply comes after the last frame of the old one, so a frame
@@ -236,7 +258,7 @@ impl Pacer {
                 .client
                 .send_command("Page.startScreencast", params, session_id);
             if start.await.is_err() {
-                self.retry();
+                self.due = Some(Instant::now() + REFUSED);
             }
         }
     }
