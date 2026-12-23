@@ -140,6 +140,8 @@ A client can cap its own frame rate by sending a `config` message at any time:
 
 `maxFps` caps how many frames per second the server sends to this client (1 to 120). Set `0` to remove the cap (the default). Each client controls its own rate; other connected clients are unaffected.
 
+On Chrome, a cap also lowers the browser's CPU use when every connected client sets one between 1 and 30. The server then pauses the capture between frames and follows the highest cap, so the most demanding client still gets its rate. One client that is uncapped or above 30 returns the capture to full rate for as long as it stays connected. The last change on the page always arrives, including a change made during a pause, and the status message keeps `screencasting: true` throughout. While the server paces the capture this way, `screencast_start` fails with `Screencast already active`. With no clients connected, the server stops the capture that feeds the stream.
+
 ### Ack pacing
 
 Push pacing hands each frame to the socket as soon as the rate allows, so a client that stalls drains what the transport buffered. To get one frame at a time instead, opt into ack pacing:

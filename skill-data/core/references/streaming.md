@@ -86,6 +86,8 @@ Input dispatches to the browser on a task of its own, separate from frame delive
 
 `config` sets a per-client frame cap: 1 to 120, or `0` for uncapped (the default). It takes effect immediately, including when it loosens the cap. Each client's cap is its own; other connected clients are unaffected. A value above 120 is clamped to 120; a negative or non-numeric value is ignored, leaving the current cap in place. Neither rejects the connection.
 
+On Chrome, a cap also lowers the browser's CPU use when every connected client sets one between 1 and 30. The server then pauses the capture between frames and follows the highest cap, so the most demanding client still gets its rate. One client that is uncapped or above 30 returns the capture to full rate for as long as it stays connected. The last change on the page always arrives, including a change made during a pause, and the status message keeps `screencasting: true` throughout. While the server paces the capture this way, `screencast_start` fails with `Screencast already active`. With no clients connected, the server stops the capture that feeds the stream.
+
 Both settings can also be declared on the URL, which is the only way to have them cover the connection's opening frame: `ws://127.0.0.1:<port>/?pacing=ack&maxFps=10`. A `config` message sent after connecting still wins.
 
 ## Frame rate and staleness

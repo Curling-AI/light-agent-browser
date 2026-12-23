@@ -9,6 +9,7 @@ use crate::native::cdp::client::CdpClient;
 use crate::native::cdp::types::{session_matches, CdpEvent, ExceptionThrownEvent};
 use crate::native::network;
 
+use super::cast::{CastDemands, Pacer};
 use super::timestamp_ms;
 
 /// Capture time of a screencast frame, in epoch milliseconds.
@@ -121,6 +122,7 @@ pub(super) async fn cdp_event_loop(
     client_notify: Arc<tokio::sync::Notify>,
     screencasting: Arc<Mutex<bool>>,
     client_count: Arc<Mutex<usize>>,
+    cast: Arc<CastDemands>,
     cdp_session_id: Arc<RwLock<Option<String>>>,
     viewport_width: Arc<Mutex<u32>>,
     viewport_height: Arc<Mutex<u32>>,
@@ -177,20 +179,31 @@ pub(super) async fn cdp_event_loop(
                     crate::native::actions::engine_has_chrome_extensions(&eng);
                 let supports_same_document_navigation = true;
 
+                let cast_params = json!({
+                    "format": "jpeg",
+                    "quality": screencast_config.quality,
+                    "maxWidth": screencast_config.max_width.unwrap_or(vw),
+                    "maxHeight": screencast_config.max_height.unwrap_or(vh),
+                    "everyNthFrame": 1,
+                });
+                let mut pacer = Pacer::new(
+                    Arc::clone(&client_arc),
+                    session_id.clone(),
+                    cast_params.clone(),
+                    Arc::clone(&cast),
+                    Arc::clone(&screencasting),
+                );
                 if supports_screencast {
-                    let _ = client_arc
+                    let started = client_arc
                         .send_command(
                             "Page.startScreencast",
-                            Some(json!({
-                                "format": "jpeg",
-                                "quality": screencast_config.quality,
-                                "maxWidth": screencast_config.max_width.unwrap_or(vw),
-                                "maxHeight": screencast_config.max_height.unwrap_or(vh),
-                                "everyNthFrame": 1,
-                            })),
+                            Some(cast_params),
                             session_id.as_deref(),
                         )
                         .await;
+                    if started.is_err() {
+                        pacer.retry();
+                    }
                 }
 
                 {
@@ -276,6 +289,9 @@ pub(super) async fn cdp_event_loop(
                             let count = *client_count.lock().await;
                             let new_session_id = cdp_session_id.read().await.clone();
                             if count == 0 {
+                                // The next client must not be seeded with the
+                                // page as this one left it.
+                                frame_watch.send_replace(None);
                                 if supports_screencast {
                                     let _ = client_arc
                                         .send_command_no_params("Page.stopScreencast", session_id.as_deref())
@@ -323,7 +339,9 @@ pub(super) async fn cdp_event_loop(
                                 client_notify.notify_one();
                                 break;
                             }
+                            pacer.hurry();
                         }
+                        _ = pacer.due() => pacer.resume().await,
                         event = async {
                             match queued_events.pop_front() {
                                 Some(event) => Ok(event),
@@ -344,6 +362,7 @@ pub(super) async fn cdp_event_loop(
                                             );
                                             if is_main && is_active_session {
                                                 pending_same_document.clear();
+                                                pacer.hurry();
                                                 active_main_frame_id = frame
                                                     .get("id")
                                                     .and_then(Value::as_str)
@@ -488,6 +507,8 @@ pub(super) async fn cdp_event_loop(
                                                     json: msg.to_string(),
                                                 },
                                             )));
+                                            drop((active_vh, active_vw, active_session, active_client));
+                                            pacer.after_frame(data).await;
                                         }
                                     } else if evt.method == "Runtime.consoleAPICalled" {
                                         let level = evt.params.get("type")
@@ -653,6 +674,10 @@ mod tests {
                         let id = command["id"].as_u64().unwrap();
                         let method = command["method"].as_str().unwrap();
                         recorded.lock().await.push(method.to_string());
+                        if method.ends_with("Screencast") {
+                            let cast = format!("{method} {}", command["sessionId"]);
+                            recorded.lock().await.push(cast);
+                        }
                         let result = if method == "Page.getFrameTree" {
                             let delay = tokio::time::sleep(seed_delay);
                             tokio::pin!(delay);
@@ -684,9 +709,11 @@ mod tests {
                         } else {
                             json!({})
                         };
-                        tx.send(Message::Text(json!({ "id": id, "result": result }).to_string()))
-                            .await
-                            .unwrap();
+                        let mut reply = json!({ "id": id, "result": result });
+                        if command["sessionId"] == "S-REFUSED" {
+                            reply = json!({ "id": id, "error": { "code": -32000, "message": "" } });
+                        }
+                        tx.send(Message::Text(reply.to_string())).await.unwrap();
                     }
                     event = event_rx.recv() => {
                         let Some(event) = event else {
@@ -816,6 +843,8 @@ mod tests {
         cdp_session_id: Arc<RwLock<Option<String>>>,
         viewport_width: Arc<Mutex<u32>>,
         client_notify: Arc<tokio::sync::Notify>,
+        client_count: Arc<Mutex<usize>>,
+        cast: Arc<CastDemands>,
         shutdown: watch::Sender<bool>,
         task: tokio::task::JoinHandle<()>,
         methods: Arc<Mutex<Vec<String>>>,
@@ -851,6 +880,7 @@ mod tests {
         let client_slot = Arc::new(RwLock::new(Some(client)));
         let client_notify = Arc::new(tokio::sync::Notify::new());
         let client_count = Arc::new(Mutex::new(1));
+        let cast = Arc::new(CastDemands::default());
         let cdp_session_id = Arc::new(RwLock::new(active_session.map(String::from)));
         let viewport_width = Arc::new(Mutex::new(1280));
         let last_tabs = Arc::new(RwLock::new(vec![
@@ -865,7 +895,8 @@ mod tests {
             client_slot,
             client_notify.clone(),
             Arc::new(Mutex::new(false)),
-            client_count,
+            client_count.clone(),
+            cast.clone(),
             cdp_session_id.clone(),
             viewport_width.clone(),
             Arc::new(Mutex::new(720)),
@@ -884,6 +915,8 @@ mod tests {
             cdp_session_id,
             viewport_width,
             client_notify,
+            client_count,
+            cast,
             shutdown,
             task,
             methods,
@@ -1457,6 +1490,7 @@ mod tests {
             client_notify.clone(),
             Arc::new(Mutex::new(false)),
             Arc::new(Mutex::new(1)),
+            Arc::default(),
             Arc::new(RwLock::new(Some("S-ACTIVE".to_string()))),
             Arc::new(Mutex::new(1280)),
             Arc::new(Mutex::new(720)),
@@ -1479,5 +1513,130 @@ mod tests {
             "shutdown waited for the default CDP command timeout"
         );
         assert_eq!(client.pending_len().await, 0);
+    }
+
+    const START: &str = r#"Page.startScreencast "S-1""#;
+    const STOP: &str = r#"Page.stopScreencast "S-1""#;
+
+    /// Waits until the loop has sent exactly these screencast commands.
+    async fn expect_casts(harness: &LoopHarness, expected: &[&str]) {
+        let mut casts = Vec::new();
+        for _ in 0..800 {
+            casts = harness.methods.lock().await.clone();
+            casts.retain(|method| method.contains("Screencast "));
+            if casts == expected {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("expected {expected:?}, got {casts:?}");
+    }
+
+    fn navigate(harness: &LoopHarness, session_id: &str) {
+        let event = json!({
+            "method": "Page.frameNavigated",
+            "sessionId": session_id,
+            "params": { "frame": { "id": "F-NEW", "url": "https://active.test/next" } }
+        });
+        harness.events.send(event).unwrap();
+    }
+
+    /// Returns once the loop has handled every event sent before this call.
+    async fn loop_barrier(harness: &mut LoopHarness) {
+        let event = json!({
+            "method": "Runtime.consoleAPICalled",
+            "params": { "args": [{ "type": "string", "value": "barrier" }] }
+        });
+        harness.events.send(event).unwrap();
+        let message = harness.messages.recv().await.unwrap();
+        assert!(
+            message.contains("barrier"),
+            "a pause must not show: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_cast_pauses_between_changed_frames() {
+        let mut harness = start_loop(Some("S-1"), "F-MAIN").await;
+        next_message_of_type(&mut harness.messages, "status").await;
+        let _demand = harness.cast.register(1);
+        publish_frame_and_wait(&mut harness, "S-1", 1, "a").await;
+        expect_casts(&harness, &[START, STOP]).await;
+        // Already on its way when the pause began: shown, but no second stop.
+        publish_frame_and_wait(&mut harness, "S-1", 1, "late").await;
+        loop_barrier(&mut harness).await;
+        expect_casts(&harness, &[START, STOP, START]).await;
+
+        // The page did not change in the pause: the screencast stays on.
+        publish_frame_and_wait(&mut harness, "S-1", 2, "a").await;
+        loop_barrier(&mut harness).await;
+        expect_casts(&harness, &[START, STOP, START]).await;
+        publish_frame_and_wait(&mut harness, "S-1", 2, "b").await;
+        expect_casts(&harness, &[START, STOP, START, STOP]).await;
+
+        // A client that connects or changes its cap ends the pause at once.
+        let hurried = tokio::time::Instant::now();
+        harness.client_notify.notify_one();
+        expect_casts(&harness, &[START, STOP, START, STOP, START]).await;
+        assert!(hurried.elapsed() < std::time::Duration::from_millis(500));
+
+        // Chrome refused that start, because the page was being replaced.
+        navigate(&harness, "S-1");
+        let mut casts = vec![START, STOP, START, STOP, START, STOP, START];
+        expect_casts(&harness, &casts).await;
+        assert!(hurried.elapsed() < std::time::Duration::from_millis(500));
+
+        // Refused again, and no event tells.
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(5)).await;
+        tokio::time::resume();
+        casts.extend([STOP, START]);
+        expect_casts(&harness, &casts).await;
+        stop_loop(harness).await;
+    }
+
+    #[tokio::test]
+    async fn test_refused_first_start_is_repeated_on_the_new_page() {
+        let mut harness = start_loop(Some("S-REFUSED"), "F-MAIN").await;
+        next_message_of_type(&mut harness.messages, "status").await;
+        navigate(&harness, "S-REFUSED");
+        let start = r#"Page.startScreencast "S-REFUSED""#;
+        let casts = [start, r#"Page.stopScreencast "S-REFUSED""#, start];
+        // Sooner than the 5 s of the blind retry.
+        let limit = std::time::Duration::from_secs(3);
+        let repeated = tokio::time::timeout(limit, expect_casts(&harness, &casts)).await;
+        assert!(repeated.is_ok(), "the first start was not repeated");
+        harness.task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_pause_ends_with_its_last_client_or_tab() {
+        for (clients, casts) in [
+            (0, vec![START, STOP, STOP]),
+            (1, vec![START, STOP, STOP, r#"Page.startScreencast "S-2""#]),
+        ] {
+            // The browser does not answer the stop until the event below.
+            let (client, events, methods) =
+                mock_cdp_with_rebind_events("F-MAIN", std::time::Duration::ZERO, 1).await;
+            let mut harness = start_loop_with_client(Some("S-1"), client, events, methods).await;
+            next_message_of_type(&mut harness.messages, "status").await;
+            let _demand = harness.cast.register(1);
+            publish_frame_and_wait(&mut harness, "S-1", 1, "a").await;
+            expect_casts(&harness, &[START, STOP]).await;
+            *harness.client_count.lock().await = clients;
+            *harness.cdp_session_id.write().await = Some("S-2".to_string());
+            harness.client_notify.notify_one();
+            let cleared = harness.frames.changed();
+            let cleared = tokio::time::timeout(std::time::Duration::from_secs(1), cleared).await;
+            assert!(cleared.is_ok(), "the loop waited for the browser");
+            assert!(harness.frames.borrow().is_none(), "stale frame kept");
+            harness
+                .events
+                .send(json!({ "method": "Test.release" }))
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            expect_casts(&harness, &casts).await;
+            stop_loop(harness).await;
+        }
     }
 }

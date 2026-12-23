@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use crate::native::bidi::stream::{self as firefox_stream, FirefoxLive};
 use crate::native::cdp::client::CdpClient;
 use crate::native::interaction::named_key_info;
 
+use super::cast::CastDemands;
 use super::http::handle_http_request;
 use super::origin::is_allowed_ws_upgrade;
 use super::FirefoxTabs;
@@ -260,6 +262,7 @@ pub(super) async fn accept_loop(
     frame_tx: broadcast::Sender<String>,
     frame_watch: watch::Receiver<Option<Arc<StreamFrame>>>,
     client_count: Arc<Mutex<usize>>,
+    cast: Arc<CastDemands>,
     client_slot: Arc<RwLock<Option<Arc<CdpClient>>>>,
     firefox_live: Arc<RwLock<Option<FirefoxLive>>>,
     client_notify: Arc<Notify>,
@@ -297,6 +300,7 @@ pub(super) async fn accept_loop(
                 let frame_tx = frame_tx.clone();
                 let frame_watch = frame_watch.clone();
                 let client_count = client_count.clone();
+                let cast = cast.clone();
                 let client_slot = client_slot.clone();
                 let firefox_live = firefox_live.clone();
                 let client_notify = client_notify.clone();
@@ -319,6 +323,7 @@ pub(super) async fn accept_loop(
                         frame_tx,
                         frame_watch,
                         client_count,
+                        cast,
                         client_slot,
                         firefox_live,
                         client_notify,
@@ -361,6 +366,7 @@ async fn handle_connection(
     frame_tx: broadcast::Sender<String>,
     frame_watch: watch::Receiver<Option<Arc<StreamFrame>>>,
     client_count: Arc<Mutex<usize>>,
+    cast: Arc<CastDemands>,
     client_slot: Arc<RwLock<Option<Arc<CdpClient>>>>,
     firefox_live: Arc<RwLock<Option<FirefoxLive>>>,
     client_notify: Arc<Notify>,
@@ -393,6 +399,7 @@ async fn handle_connection(
             frame_rx,
             frame_watch,
             client_count,
+            cast,
             client_slot,
             firefox_live,
             client_notify,
@@ -433,6 +440,7 @@ async fn handle_ws_client(
     mut broadcast_rx: broadcast::Receiver<String>,
     mut frame_watch: watch::Receiver<Option<Arc<StreamFrame>>>,
     client_count: Arc<Mutex<usize>>,
+    cast: Arc<CastDemands>,
     client_slot: Arc<RwLock<Option<Arc<CdpClient>>>>,
     firefox_live: Arc<RwLock<Option<FirefoxLive>>>,
     client_notify: Arc<Notify>,
@@ -475,6 +483,8 @@ async fn handle_ws_client(
         Err(_) => return,
     };
 
+    // Before the count, so the CDP loop never sees a client without its demand.
+    let demand = cast.register(initial_config.max_fps);
     {
         let mut count = client_count.lock().await;
         *count += 1;
@@ -600,6 +610,9 @@ async fn handle_ws_client(
                 // Loosening the cap pulls the deadline into the past, so a
                 // pending frame goes out at once.
                 next_allowed = deadline_from(last_sent, cfg.max_fps);
+                if demand.swap(cfg.max_fps, Ordering::SeqCst) != cfg.max_fps {
+                    client_notify.notify_one();
+                }
                 // Leaving ack pacing releases a frame that is still waiting on
                 // an acknowledgement the client will now never send.
                 if !cfg.ack_pacing {
@@ -645,6 +658,7 @@ async fn handle_ws_client(
     }
 
     drop(reader_task);
+    drop(demand);
 
     {
         let mut count = client_count.lock().await;

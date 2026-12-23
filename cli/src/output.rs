@@ -5456,6 +5456,8 @@ Notes:
     click stays responsive behind a burst of mouse moves.
   - Clients can cap their own frame rate by sending
     {"type":"config","maxFps":N} (1-120, 0 = uncapped, per client).
+    On Chrome, when every client's cap is between 1 and 30, the browser also
+    captures at the highest of those caps, which lowers its CPU use.
   - Clients that send {"type":"config","pacing":"ack"} receive one frame at
     a time and acknowledge it with {"type":"ack","seq":N}, so a client that
     stalls never drains a backlog of stale frames. Default is "push", where

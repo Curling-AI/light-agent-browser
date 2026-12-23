@@ -1,3 +1,4 @@
+mod cast;
 mod cdp_loop;
 pub(crate) mod chat;
 mod dashboard;
@@ -259,6 +260,8 @@ pub struct StreamServer {
     /// to the newest frame instead of draining a stale ordered backlog.
     frame_watch: watch::Sender<Option<Arc<StreamFrame>>>,
     client_count: Arc<Mutex<usize>>,
+    /// Fork: what the clients ask of the screencast.
+    pub(crate) cast: Arc<cast::CastDemands>,
     client_slot: Arc<RwLock<Option<Arc<CdpClient>>>>,
     firefox_live: Arc<RwLock<Option<FirefoxLive>>>,
     /// The active CDP page session ID (from Target.attachToTarget).
@@ -466,6 +469,7 @@ impl StreamServer {
         let (frame_watch_tx, frame_watch_rx) = watch::channel::<Option<Arc<StreamFrame>>>(None);
         let screencast_config = Arc::new(ScreencastConfig::from_env());
         let client_count = Arc::new(Mutex::new(0usize));
+        let cast = Arc::new(cast::CastDemands::default());
         let client_notify = Arc::new(Notify::new());
         let screencasting = Arc::new(Mutex::new(false));
         let cdp_session_id = Arc::new(RwLock::new(None::<String>));
@@ -480,6 +484,7 @@ impl StreamServer {
 
         let frame_tx_clone = frame_tx.clone();
         let client_count_clone = client_count.clone();
+        let cast_clone = cast.clone();
         let client_slot_clone = client_slot.clone();
         let notify_clone = client_notify.clone();
         let idle_activity_clone = idle_activity.clone();
@@ -502,6 +507,7 @@ impl StreamServer {
                 frame_tx_clone,
                 frame_watch_accept,
                 client_count_clone,
+                cast_clone,
                 client_slot_clone,
                 firefox_live_accept,
                 notify_clone,
@@ -525,6 +531,7 @@ impl StreamServer {
         let client_notify_bg = client_notify.clone();
         let screencasting_bg = screencasting.clone();
         let client_count_bg = client_count.clone();
+        let cast_bg = cast.clone();
         let cdp_session_bg = cdp_session_id.clone();
         let vw_bg = viewport_width.clone();
         let vh_bg = viewport_height.clone();
@@ -542,6 +549,7 @@ impl StreamServer {
                 client_notify_bg,
                 screencasting_bg,
                 client_count_bg,
+                cast_bg,
                 cdp_session_bg,
                 vw_bg,
                 vh_bg,
@@ -561,6 +569,7 @@ impl StreamServer {
                 frame_watch: frame_watch_tx,
                 screencast_config,
                 client_count,
+                cast,
                 client_slot: client_slot.clone(),
                 firefox_live,
                 cdp_session_id,

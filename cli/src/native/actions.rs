@@ -16431,6 +16431,12 @@ async fn handle_screencast_start(cmd: &Value, state: &mut DaemonState) -> Result
     if state.screencasting {
         return Err("Screencast already active".to_string());
     }
+    // Between two frames Chrome would accept a command that the pause then undoes.
+    if let Some(ref server) = state.stream_server {
+        if server.cast.fps().is_some() && server.is_screencasting().await {
+            return Err("Screencast already active".to_string());
+        }
+    }
 
     // Use stored viewport as default for screencast dimensions
     // Quality only. The frame-size env vars are deliberately not applied here:

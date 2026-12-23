@@ -91,6 +91,9 @@ pub mod snapshot;
 pub mod state;
 #[allow(dead_code)]
 pub mod stream;
+// Fork: the screencast paused between frames (stream/cast.rs).
+#[cfg(test)]
+mod stream_cast_e2e_tests;
 #[allow(dead_code)]
 pub mod tab_binding;
 #[allow(dead_code)]
