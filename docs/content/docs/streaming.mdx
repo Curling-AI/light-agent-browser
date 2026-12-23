@@ -157,6 +157,10 @@ The browser decides when else the list is sent:
   </tbody>
 </table>
 
+Lightpanda does not create a tab for a `target=_blank` link or `window.open`, so those popups never appear.
+
+If a remote browser takes more than 250 ms to answer, the list may show a page's address as its title, and miss later titles, until a command switches to that tab, such as `tab t1`. `get title` returns the title but does not update the list.
+
 In tab and URL messages, `[sealed]` replaces a value filled with `fill --sealed`.
 
 ### Status messages

@@ -66,7 +66,7 @@ Every message is JSON text with a `type` field.
 
 - `status`: connection state, screencasting flag, viewport size, engine, recording flag. Sent once on connect and again on change.
 - `tabs`: the current tab list, sent on connect when tabs are known. The browser decides when else it is sent:
-  - Chrome, Lightpanda, and other CDP browsers: at the end of every command, and on change between commands. A popup, a navigation, a closed tab, or a new title arrives within about a second without a command. A change made while a command runs is sent when that command ends.
+  - Chrome, Lightpanda, and other CDP browsers: at the end of every command, and on change between commands. A popup, a navigation, a closed tab, or a new title arrives within about a second without a command. A change made while a command runs is sent when that command ends. Lightpanda does not create a tab for a `target=_blank` link or `window.open`, so those popups never appear. If a remote browser takes more than 250 ms to answer, the list may show a page's address as its title, and miss later titles, until a command switches to that tab, such as `tab t1`. `get title` returns the title but does not update the list.
   - Obscura: as other CDP browsers, except that a title a script sets is not reported. The list keeps the title the page loaded with until a command switches to that tab.
   - Firefox: about once a second while a client is connected, even if nothing changed, and after every command.
   - WebDriver sessions (Safari, iOS): the tabs are not reported.

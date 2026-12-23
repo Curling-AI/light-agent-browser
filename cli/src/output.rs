@@ -5457,6 +5457,12 @@ Notes:
     sends the list about once a second while a client is connected, even if
     nothing changed, and after every command. WebDriver sessions (Safari, iOS)
     do not report their tabs.
+  - Lightpanda does not create a tab for a target=_blank link or window.open,
+    so those popups never appear in tab messages.
+  - If a remote browser takes more than 250 ms to answer, tab messages may show
+    a page's address as its title, and miss later titles, until a command
+    switches to that tab, such as 'tab t1'. 'get title' does not update the
+    list.
   - In URL and tab messages, [sealed] replaces a value filled with
     'fill --sealed'.
   - Frames are delivered latest-first: the newest frame is picked at send
