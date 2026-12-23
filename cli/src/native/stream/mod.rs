@@ -36,9 +36,9 @@ use crate::session_settings::IdleTimeout;
 /// a daemon-wide switch would leave connected clients decoding blind, and png
 /// measures about 3x larger.
 ///
-/// An explicit `screencast_start` has a format of its own, but its png frames
-/// never reach the stream clients: it is refused next to one, and the next one
-/// ends it.
+/// An explicit `screencast_start` has a format of its own, but on Chrome its png
+/// frames never reach the stream clients: it is refused next to one, and the
+/// next one ends it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreencastConfig {
     pub quality: i32,
@@ -431,7 +431,10 @@ impl StreamServer {
         command: impl std::future::Future<Output = Result<(), String>>,
     ) -> Result<(), String> {
         let mut explicit = self.cast.explicit.lock().await;
-        if start && (self.has_clients().await || self.is_screencasting().await) {
+        // On another engine the clients have no capture but an explicit one.
+        let captures = crate::native::actions::engine_has_chrome_extensions;
+        let watched = self.has_clients().await && captures(&self.last_engine.read().await);
+        if start && (watched || self.is_screencasting().await) {
             // Between two frames of the stream, Chrome itself would accept it.
             return Err("Screencast already active".to_string());
         }

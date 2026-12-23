@@ -185,25 +185,27 @@ pub(super) async fn cdp_event_loop(
                     cast_params,
                     Arc::clone(&cast),
                 );
-                // An explicit screencast may run. The clients do not get its frames.
-                end_capture(
-                    &client_arc,
-                    session_id.as_deref(),
-                    &screencasting,
-                    &cast,
-                    supports_screencast,
-                )
-                .await;
-                preserve_queued_non_frame_events(&mut event_rx, &mut queued_events);
+                // An explicit screencast may run. The clients get its frames only
+                // from an engine that this loop does not capture.
                 if supports_screencast {
+                    let session_id = session_id.as_deref();
+                    end_capture(&client_arc, session_id, &screencasting, &cast, true).await;
+                    preserve_queued_non_frame_events(&mut event_rx, &mut queued_events);
                     pacer.resume(&mut event_rx, &mut queued_events).await;
+                } else {
+                    // The tab can change after the last pass looked at it.
+                    let explicit = cast.explicit.lock().await.clone();
+                    if explicit.is_some() && explicit != session_id {
+                        end_capture(&client_arc, None, &screencasting, &cast, false).await;
+                    }
                 }
 
                 let rec = *recording.lock().await;
+                let sc = *screencasting.lock().await;
                 let status = json!({
                     "type": "status",
                     "connected": true,
-                    "screencasting": supports_screencast,
+                    "screencasting": sc,
                     "viewportWidth": vw,
                     "viewportHeight": vh,
                     "engine": eng,
@@ -294,12 +296,12 @@ pub(super) async fn cdp_event_loop(
                                 // client cannot receive a frame from the old
                                 // tab or viewport while the new cast starts.
                                 frame_watch.send_replace(None);
-                                end_capture(&client_arc, session_id.as_deref(), &screencasting, &cast, false).await;
+                                // An explicit one has a size of its own.
+                                if supports_screencast || client_changed || session_changed {
+                                    end_capture(&client_arc, session_id.as_deref(), &screencasting, &cast, false).await;
+                                }
                                 if !client_changed {
-                                    preserve_queued_non_frame_events(
-                                        &mut event_rx,
-                                        &mut queued_events,
-                                    );
+                                    // The next pass drops the frames of the old capture.
                                     carried_events = Some(CarriedEvents {
                                         client: Arc::clone(&client_arc),
                                         receiver: event_rx,
@@ -424,7 +426,7 @@ pub(super) async fn cdp_event_loop(
                                         if let Some(data) = evt.params.get("data").and_then(|v| v.as_str()) {
                                             // Chrome can send the last frame of an explicit png
                                             // screencast after it answers the stop.
-                                            if data.starts_with("iVBOR") {
+                                            if supports_screencast && data.starts_with("iVBOR") {
                                                 continue;
                                             }
                                             let meta = evt.params.get("metadata");
@@ -1678,6 +1680,63 @@ mod tests {
         harness.events.send(late).unwrap();
         loop_barrier(&mut harness).await;
         assert!(harness.frames.borrow().is_none(), "the clients got it");
+        stop_loop(harness).await;
+    }
+
+    #[tokio::test]
+    async fn test_explicit_screencast_feeds_clients_of_an_engine_without_capture() {
+        const PNG: &str = "iVBORw0KGgo=";
+        let (client, events, methods) = mock_cdp("F-MAIN").await;
+        let loop_client = client.clone();
+        let mut harness =
+            start_loop_with_client_and_engine(Some("S-1"), loop_client, events, methods, "obscura")
+                .await;
+        *harness.cast.explicit.lock().await = Some("S-1".to_string());
+        *harness.screencasting.lock().await = true;
+        next_message_of_type(&mut harness.messages, "status").await;
+        publish_frame_and_wait(&mut harness, "S-1", 1, PNG).await;
+
+        // The second of these frames is queued when the viewport changes.
+        let held = client.hold_sends().await;
+        for data in ["old", PNG] {
+            let params = json!({ "sessionId": 1, "data": data, "metadata": {} });
+            let event = json!({
+                "method": "Page.screencastFrame", "sessionId": "S-1", "params": params
+            });
+            harness.events.send(event).unwrap();
+        }
+        settle().await;
+        *harness.viewport_width.lock().await = 800;
+        harness.client_notify.notify_one();
+        drop(held);
+        let status = next_message_of_type(&mut harness.messages, "status").await;
+        assert_eq!(status["screencasting"], true);
+        settle().await;
+        let frame = harness.frames.borrow().clone().expect("the frame was lost");
+        assert!(frame.json.contains(PNG));
+        expect_casts(&harness, &[]).await;
+
+        *harness.cdp_session_id.write().await = Some("S-2".to_string());
+        harness.client_notify.notify_one();
+        expect_casts(&harness, &[r#"Page.stopScreencast "S-1""#]).await;
+        assert_eq!(*harness.cast.explicit.lock().await, None);
+        stop_loop(harness).await;
+    }
+
+    /// A viewport change can restart the loop just before the tab changes.
+    #[tokio::test]
+    async fn test_explicit_screencast_of_another_tab_ends_when_the_loop_starts() {
+        let (client, events, methods) = mock_cdp("F-MAIN").await;
+        let mut harness =
+            start_loop_with_client_and_engine(Some("S-2"), client, events, methods, "obscura")
+                .await;
+        // Set before the loop, which shares this thread, runs for the first time.
+        *harness.cast.explicit.lock().await = Some("S-1".to_string());
+        *harness.screencasting.lock().await = true;
+        let status = next_message_of_type(&mut harness.messages, "status").await;
+        assert_eq!(status["screencasting"], false);
+        expect_casts(&harness, &[r#"Page.stopScreencast "S-1""#]).await;
+        assert_eq!(*harness.cast.explicit.lock().await, None);
         stop_loop(harness).await;
     }
 
