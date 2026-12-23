@@ -228,6 +228,9 @@ impl Pacer {
     /// Resolves when `resume` has work to do.
     pub(super) async fn due(&self) {
         match self.due {
+            // A sleep until now is not ready on the first poll, so a queued frame
+            // would win each time and set `due` to now again.
+            Some(due) if due <= Instant::now() => {}
             Some(due) => tokio::time::sleep_until(due).await,
             None => std::future::pending().await,
         }

@@ -1888,6 +1888,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_encoding_change_applies_while_frames_are_queued() {
+        const FRAMES: usize = 50;
+        let (client, events, methods) = mock_cdp("F-MAIN").await;
+        let mut harness =
+            start_loop_with_client(Some("S-1"), client.clone(), events, methods).await;
+        next_message_of_type(&mut harness.messages, "status").await;
+        let demand = harness.cast.register_test(capped(0));
+        expect_casts(&harness, &[START]).await;
+        demand.0.send_modify(|config| config.quality = Some(20));
+        harness.client_notify.notify_one();
+        loop_barrier(&mut harness).await;
+
+        // The loop waits to acknowledge the first frame while the others arrive.
+        let held = client.hold_sends().await;
+        for data in 0..FRAMES {
+            let params = json!({ "sessionId": 1, "data": data.to_string(), "metadata": {} });
+            let event = json!({
+                "method": "Page.screencastFrame", "sessionId": "S-1", "params": params
+            });
+            harness.events.send(event).unwrap();
+        }
+        settle().await;
+        drop(held);
+        expect_casts(&harness, &[START, STOP, START]).await;
+        let sent = harness.methods.lock().await.clone();
+        let acks = sent.iter().filter(|m| *m == "Page.screencastFrameAck");
+        assert!(acks.count() < FRAMES, "restarted only after the last frame");
+        stop_loop(harness).await;
+    }
+
+    #[tokio::test]
     async fn test_encoding_change_sends_nothing_to_an_engine_without_screencast() {
         let (client, events, methods) = mock_cdp("F-MAIN").await;
         let mut harness =
