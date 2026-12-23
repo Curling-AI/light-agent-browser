@@ -460,8 +460,23 @@ impl StreamServer {
         if let Some(task) = self.accept_task.lock().await.take() {
             let _ = task.await;
         }
-        if let Some(task) = self.cdp_task.lock().await.take() {
-            let _ = task.await;
+        if let Some(mut task) = self.cdp_task.lock().await.take() {
+            // Fork: the loop can be waiting for a browser that hangs.
+            let limit = std::time::Duration::from_secs(5);
+            if tokio::time::timeout(limit, &mut task).await.is_err() {
+                task.abort();
+                // It sent no stop, and the browser can come back with the
+                // capture on.
+                let client = self.client_slot.read().await.clone();
+                let session_id = self.cdp_session_id.read().await.clone();
+                tokio::spawn(async move {
+                    if let Some(client) = client {
+                        let stop = "Page.stopScreencast";
+                        let sent = client.send_command_no_wait(stop, None, session_id.as_deref());
+                        let _ = sent.await;
+                    }
+                });
+            }
         }
     }
 
