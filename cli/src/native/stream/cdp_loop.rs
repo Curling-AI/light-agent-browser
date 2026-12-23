@@ -306,7 +306,7 @@ pub(super) async fn cdp_event_loop(
                             // Every command notifies, so only a change ends a pause.
                             let new_demand = (count, cast.fps());
                             if std::mem::replace(&mut demand, new_demand) != new_demand {
-                                pacer.demand_changed();
+                                pacer.hurry();
                             }
                             pacer.update(cast.params(&screencast_config, vw, vh));
                         }
@@ -1534,7 +1534,9 @@ mod tests {
             "params": { "args": [{ "type": "string", "value": "barrier" }] }
         });
         harness.events.send(event).unwrap();
-        let message = harness.messages.recv().await.unwrap();
+        let limit = std::time::Duration::from_secs(5);
+        let message = tokio::time::timeout(limit, harness.messages.recv()).await;
+        let message = message.expect("the loop is blocked").unwrap();
         assert!(
             message.contains("barrier"),
             "a pause must not show: {message}"
@@ -1581,11 +1583,12 @@ mod tests {
         }
         expect_casts(&harness, &casts).await;
 
-        // A new page ends the wait for the first frame.
-        navigate(&harness, "S-1");
-        casts.extend([STOP, START]);
+        // Nor do pages that replace each other faster than a stop and a start.
+        for _ in 0..3 {
+            navigate(&harness, "S-1");
+        }
+        settle().await;
         expect_casts(&harness, &casts).await;
-        assert!(hurried.elapsed() < std::time::Duration::from_millis(500));
 
         // No frame, and no event. One of the capture that the pause ended does
         // not count as an answer.
@@ -1691,9 +1694,14 @@ mod tests {
         let held = client.hold_sends().await;
         let request = super::super::token::ws_request(server.port(), "/", Some(server.token()));
         let _viewer = tokio_tungstenite::connect_async(request).await.unwrap();
-        while !server.is_screencasting().await {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        let started = async {
+            while !server.is_screencasting().await {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let limit = std::time::Duration::from_secs(5);
+        let started = tokio::time::timeout(limit, started).await;
+        started.expect("the loop did not start");
         let shutdown = tokio::spawn(async move { server.shutdown().await });
         settle().await;
         assert!(!shutdown.is_finished(), "the loop was not waiting");
