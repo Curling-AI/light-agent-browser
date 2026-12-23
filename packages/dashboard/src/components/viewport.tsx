@@ -6,6 +6,7 @@ import { ArrowLeft, ArrowRight, Camera, Circle, FileCode, Maximize, Moon, Rotate
 import { cn } from "@/lib/utils";
 import { execCommand, sessionArgs } from "@/lib/exec";
 import { getSessionStreamUrl } from "@/lib/dashboard-routes";
+import { hasSealedPart } from "@/lib/sealed-address";
 import {
   createRightClickGuardState,
   mapCanvasPointToViewport,
@@ -172,6 +173,7 @@ export function Viewport() {
 
   useEffect(() => {
     setAddressValue(url);
+    addressRef.current?.setCustomValidity("");
   }, [url]);
 
   useEffect(() => {
@@ -200,6 +202,14 @@ export function Viewport() {
 
   const handleNavigate = useCallback(async () => {
     if (!addressValue.trim() || navigating) return;
+    // Fork: the stream hides sealed values.
+    if (hasSealedPart(addressValue)) {
+      addressRef.current?.setCustomValidity(
+        "Part of this address is hidden, so it cannot be opened. Enter a full address.",
+      );
+      addressRef.current?.reportValidity();
+      return;
+    }
 
     addressRef.current?.blur();
 
@@ -580,7 +590,10 @@ export function Viewport() {
                 ref={addressRef}
                 type="text"
                 value={addressValue}
-                onChange={(e) => setAddressValue(e.target.value)}
+                onChange={(e) => {
+                  setAddressValue(e.target.value);
+                  e.target.setCustomValidity("");
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                     e.preventDefault();

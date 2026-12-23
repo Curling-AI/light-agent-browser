@@ -3,6 +3,7 @@ pub(crate) mod chat;
 mod dashboard;
 mod discovery;
 mod http;
+pub(crate) mod live_tabs;
 pub(crate) mod origin;
 pub(crate) mod token;
 mod websocket;
@@ -271,6 +272,8 @@ pub struct StreamServer {
     viewport_width: Arc<Mutex<u32>>,
     viewport_height: Arc<Mutex<u32>>,
     last_tabs: Arc<RwLock<Vec<Value>>>,
+    /// Fork: what the tab list sent between commands is compared with (live_tabs.rs).
+    sent: Mutex<live_tabs::Sent>,
     firefox_tabs: Arc<FirefoxTabs>,
     last_engine: Arc<RwLock<String>>,
     recording: Arc<Mutex<bool>>,
@@ -576,6 +579,7 @@ impl StreamServer {
                 viewport_width,
                 viewport_height,
                 last_tabs,
+                sent: Mutex::default(),
                 firefox_tabs,
                 last_engine,
                 recording,
@@ -743,16 +747,10 @@ impl StreamServer {
     /// Broadcast the current tab list so the dashboard can render a tab bar.
     /// Also caches the list so newly connected WebSocket clients receive it immediately.
     pub async fn broadcast_tabs(&self, tabs: &[Value]) {
-        {
-            let mut guard = self.last_tabs.write().await;
-            *guard = tabs.to_vec();
-        }
-        let msg = json!({
-            "type": "tabs",
-            "tabs": tabs,
-            "timestamp": timestamp_ms(),
-        });
-        let _ = self.frame_tx.send(msg.to_string());
+        let shown = redacted_tabs(tabs);
+        let message = tabs_message(&shown);
+        *self.last_tabs.write().await = shown;
+        let _ = self.frame_tx.send(message);
     }
 
     pub async fn bind_cdp_session_and_broadcast_tabs(
@@ -760,26 +758,51 @@ impl StreamServer {
         session_id: Option<String>,
         tabs: &[Value],
     ) {
+        let shown = redacted_tabs(tabs);
+        let message = tabs_message(&shown);
         let mut session_guard = self.cdp_session_id.write().await;
         let mut tabs_guard = self.last_tabs.write().await;
         let session_changed = *session_guard != session_id;
         *session_guard = session_id;
-        *tabs_guard = tabs.to_vec();
+        *tabs_guard = shown;
+        self.sent.lock().await.tabs = tabs.to_vec();
         // New WebSocket clients seed themselves from the frame watch before
         // they notify the CDP loop. Never let that seed belong to another tab.
         if session_changed {
             self.frame_watch.send_replace(None);
         }
-        let msg = json!({
-            "type": "tabs",
-            "tabs": tabs,
-            "timestamp": timestamp_ms(),
-        });
-        let _ = self.frame_tx.send(msg.to_string());
+        let _ = self.frame_tx.send(message);
         drop(tabs_guard);
         drop(session_guard);
         self.client_notify.notify_one();
     }
+}
+
+/// Fork: `tabs` without the sealed values a title or an address holds
+/// (sealed.rs). A client switches and closes tabs by the other fields, so those
+/// stay whole. `last_tabs` is redacted when it is stored, since a value is
+/// forgotten when the browser closes, and again when it is served, since a value
+/// may be sealed after the list was stored.
+pub(super) fn redacted_tabs(tabs: &[Value]) -> Vec<Value> {
+    let mut tabs = tabs.to_vec();
+    for tab in &mut tabs {
+        for key in ["title", "url"] {
+            if let Some(text) = tab.get_mut(key) {
+                crate::native::sealed::redact_tree(text);
+            }
+        }
+    }
+    tabs
+}
+
+/// The `tabs` message for a list that is already redacted.
+fn tabs_message(tabs: &[Value]) -> String {
+    json!({
+        "type": "tabs",
+        "tabs": tabs,
+        "timestamp": timestamp_ms(),
+    })
+    .to_string()
 }
 
 pub(crate) fn timestamp_ms() -> u64 {
@@ -1019,6 +1042,147 @@ mod tests {
             Some("unchanged")
         );
         assert!(server.frame_watch.borrow().is_some());
+        server.shutdown().await;
+    }
+
+    #[test]
+    fn a_sealed_value_leaves_what_a_client_switches_tabs_by() {
+        crate::native::sealed::tests::seal_here("label S3cr3t");
+        let tab = json!({ "tabId": "t1", "targetId": "label S3cr3t", "label": "label S3cr3t",
+            "title": "label S3cr3t", "url": "https://a.test/?p=label+S3cr3t" });
+        let mut shown = tab.clone();
+        shown["title"] = json!("[sealed]");
+        shown["url"] = json!("https://a.test/?p=[sealed]");
+        assert_eq!(redacted_tabs(&[tab]), [shown]);
+    }
+
+    #[tokio::test]
+    async fn a_client_that_fell_behind_gets_the_current_tabs() {
+        let idle = Arc::new(IdleActivity::new());
+        let (server, _slot) = StreamServer::start_without_client(0, "lag".into(), true, idle)
+            .await
+            .unwrap();
+        let deadline = std::time::Duration::from_secs(5);
+        let read = |mut ws: WsClient| async move {
+            let next = tokio::time::timeout(deadline, ws.next()).await;
+            let text = next.expect("no message").unwrap().unwrap().into_text();
+            let message: Value = serde_json::from_str(&text.unwrap()).unwrap();
+            (ws, message)
+        };
+        let tab = json!({ "tabId": "t2", "title": "S3cr3t" });
+        let hidden = json!([{ "tabId": "t2", "title": "[sealed]" }]);
+        for (current, expected) in [(vec![tab], hidden), (Vec::new(), json!([]))] {
+            // More than the socket buffers hold, so the server stops in it.
+            *server.last_tabs.write().await = vec![json!({ "title": "x".repeat(15 << 20) })];
+            let (mut ws, _status) = read(connect_client(&server).await).await;
+            let tokio_tungstenite::MaybeTlsStream::Plain(socket) = ws.get_ref() else {
+                panic!("a plain socket")
+            };
+            let mut byte = [0];
+            let started = tokio::time::timeout(deadline, socket.peek(&mut byte)).await;
+            assert_eq!(started.expect("no greeting").unwrap(), 1);
+
+            tokio::time::timeout(deadline, server.broadcast_tabs(&current))
+                .await
+                .expect("the daemon waited for the client");
+            // Sealed after the list was stored.
+            crate::native::sealed::tests::seal_here("S3cr3t");
+            // As many as the channel holds, so the list above is dropped.
+            for n in 1..=64 {
+                let _ = server
+                    .frame_tx
+                    .send(json!({ "type": "console", "n": n }).to_string());
+            }
+            let mut shown = Value::Null;
+            loop {
+                let message;
+                (ws, message) = read(ws).await;
+                if message["type"] == "tabs" {
+                    shown = message["tabs"].clone();
+                }
+                if message["n"] == 64 {
+                    break;
+                }
+            }
+            // Not printed: the stale list is 15 MB.
+            assert!(
+                shown == expected,
+                "a stale list, or one with the sealed value"
+            );
+        }
+        server.shutdown().await;
+    }
+
+    /// One thread, so the server sees the values this test seals.
+    #[tokio::test]
+    async fn sealed_values_stay_out_of_the_stored_tab_list() {
+        use crate::native::sealed::tests::{seal_here, SEALED_HERE};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let idle = Arc::new(IdleActivity::new());
+        let (server, _slot) = StreamServer::start_without_client(0, "sealed".into(), true, idle)
+            .await
+            .unwrap();
+        let mut messages = server.frame_tx.subscribe();
+        let shared = &server;
+        let served = || async move {
+            let mut ws = connect_client(shared).await;
+            let mut greeting = String::new();
+            while !greeting.contains(r#""type":"tabs""#) {
+                greeting = ws
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_text()
+                    .unwrap()
+                    .to_string();
+            }
+            let (port, token) = (shared.port(), shared.token());
+            let mut http = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let request = format!(
+                "GET /api/tabs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+                 Authorization: Bearer {token}\r\n\r\n"
+            );
+            http.write_all(request.as_bytes()).await.unwrap();
+            let mut api = String::new();
+            http.read_to_string(&mut api).await.unwrap();
+            assert!(api.contains("tabId"), "{api}");
+            greeting + &api
+        };
+        let served = || async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), served())
+                .await
+                .expect("no tab list was served")
+        };
+        let tabs = [json!({ "tabId": "t1", "title": "Hi kept S3cr3t",
+            "url": "https://a.test/?p=kept%20S3cr3t" })];
+
+        // Sealed after the list was stored.
+        server.broadcast_tabs(&tabs).await;
+        assert!(messages.try_recv().unwrap().contains("S3cr3t"));
+        seal_here("kept S3cr3t");
+        let seen = served().await;
+        assert!(!seen.contains("S3cr3t"), "{seen}");
+
+        // Forgotten after the list was stored, as when the browser closes.
+        for bind in [false, true] {
+            if bind {
+                server
+                    .bind_cdp_session_and_broadcast_tabs(None, &tabs)
+                    .await;
+            } else {
+                server.broadcast_tabs(&tabs).await;
+            }
+            let sent = messages.try_recv().unwrap();
+            assert!(!sent.contains("S3cr3t"), "{sent}");
+            SEALED_HERE.take();
+            let seen = served().await;
+            assert!(!seen.contains("S3cr3t"), "{seen}");
+            seal_here("kept S3cr3t");
+        }
         server.shutdown().await;
     }
 

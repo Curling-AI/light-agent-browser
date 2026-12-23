@@ -27600,7 +27600,7 @@ pub(crate) mod tests {
 
     /// Records every request and never answers any of them, so each key event
     /// waits for an ack that never comes.
-    async fn silent_key_server() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
+    pub(crate) async fn silent_key_server() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
         use futures_util::StreamExt;
         use tokio_tungstenite::tungstenite::Message;
 

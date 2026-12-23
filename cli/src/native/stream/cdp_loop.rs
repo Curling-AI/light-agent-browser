@@ -64,6 +64,8 @@ async fn publish_url(
     if !session_matches(active_session.as_deref(), event_session_id) {
         return;
     }
+    // Fork: neither the message nor the cached tab carries a sealed value.
+    let url = crate::native::sealed::redact_str(url);
     {
         let mut tabs = last_tabs.write().await;
         for tab in tabs.iter_mut() {
@@ -348,13 +350,16 @@ pub(super) async fn cdp_event_loop(
                                                     .get("id")
                                                     .and_then(Value::as_str)
                                                     .map(String::from);
-                                                if let Some(url) = frame.get("url").and_then(|v| v.as_str()) {
+                                                let part = |key| frame.get(key).and_then(Value::as_str);
+                                                if let Some(url) = part("url") {
+                                                    // CDP keeps the fragment apart from `url`.
+                                                    let fragment = part("urlFragment").unwrap_or("");
                                                     publish_url(
                                                         &frame_tx,
                                                         &last_tabs,
                                                         &cdp_session_id,
                                                         evt.session_id.as_deref(),
-                                                        url,
+                                                        &format!("{url}{fragment}"),
                                                     )
                                                     .await;
                                                 }
@@ -986,6 +991,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_sealed_value_stays_out_of_the_url_message_and_the_cached_tab() {
+        crate::native::sealed::tests::seal_here("loop S3cr3t");
+        let mut harness = start_loop(Some("S-ACTIVE"), "F-MAIN").await;
+        next_message_of_type(&mut harness.messages, "status").await;
+        harness
+            .events
+            .send(json!({
+                "method": "Page.navigatedWithinDocument",
+                "sessionId": "S-ACTIVE",
+                "params": {
+                    "frameId": "F-MAIN",
+                    "url": "https://active.test/#loop%20S3cr3t",
+                    "navigationType": "fragment"
+                }
+            }))
+            .unwrap();
+        let message = next_message_of_type(&mut harness.messages, "url").await;
+        assert_eq!(message["url"], "https://active.test/#[sealed]");
+        assert_eq!(harness.last_tabs.read().await[0]["url"], message["url"]);
+        tokio::time::timeout(std::time::Duration::from_secs(5), stop_loop(harness))
+            .await
+            .expect("the loop did not stop");
+    }
+
+    #[tokio::test]
     async fn test_same_document_navigation_tracks_active_main_frame_and_ignores_child() {
         let mut harness = start_loop(Some("S-ACTIVE"), "F-MAIN").await;
         next_message_of_type(&mut harness.messages, "status").await;
@@ -1390,13 +1420,14 @@ mod tests {
                 "params": {
                     "frame": {
                         "id": "F-MAIN",
-                        "url": "https://active.test/full"
+                        "url": "https://active.test/full",
+                        "urlFragment": "#/orders"
                     }
                 }
             }))
             .unwrap();
         let active = next_message_of_type(&mut harness.messages, "url").await;
-        assert_eq!(active["url"], "https://active.test/full");
+        assert_eq!(active["url"], "https://active.test/full#/orders");
 
         harness
             .events
@@ -1414,7 +1445,7 @@ mod tests {
         expect_no_url(&mut harness.messages).await;
         assert_eq!(
             harness.last_tabs.read().await[0]["url"],
-            "https://active.test/full"
+            "https://active.test/full#/orders"
         );
 
         stop_loop(harness).await;

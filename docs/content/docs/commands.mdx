@@ -376,6 +376,8 @@ agent-browser click @e3         # uses docs's refs
 
 A new tab becomes the active tab only when the active tab opens it while an activating command runs: `click`, `dblclick`, `tap`, `press`, `keydown`, `keyup`, mouse press or release, `dispatch`, `eval`, or `find` with `click`. Clicking a `target=_blank` link, for example, switches to the tab it opens. A popup the page opens by itself while one of those commands runs, such as during a slow `eval`, is followed too, because the browser reports the same opener for both.
 
+Lightpanda does not create a tab for a `target=_blank` link or `window.open`. Use `click --new-tab` or `tab new <url>` there.
+
 A tab that appears at any other time is registered in the background: a timer popup, ad, sign-in helper, or chat widget that opens between commands or during `type`, `fill`, `hover`, `scroll`, or `wait`, or a tab a click opens only after the command has returned. The session stays on its tab and its refs stay valid, and the response names the tab in a warning. The warning carries the tab id only; run `tab list` to see its URL:
 
 ```text
@@ -541,9 +543,10 @@ After the fill, the field is sealed:
 - `get value`, `get text`, `get html`, and `get attr` on it are refused with code `sealed`.
 - `eval`, `wait --fn`, `addscript`, and `addinitscript` are refused with code `sealed_page` until the main frame navigates. A sealed field in any frame counts.
 - Screenshots and the screenshot renderer draw it masked.
-- Every response, console message, request log, and HAR has the value replaced by `[sealed]`, also URL-encoded, form-encoded, and JSON-escaped. A page that echoes the value after the form posts shows `[sealed]` too. Values shorter than four characters are not searched for.
+- Every response, console message, request log, and HAR, and the titles and addresses in the stream's tab and URL messages, have the value replaced by `[sealed]`, also URL-encoded, form-encoded, and JSON-escaped. A page that echoes the value after the form posts shows `[sealed]` too. A value is not found if it has fewer than four characters without its line breaks, if its non-ASCII characters are URL-encoded in anything but UTF-8 or windows-1252, or where a title or an address changed its tabs or spaces, also around a line break: a title makes a run of them one space, and an address drops tabs.
+- The stream's `result`, `console`, and `page_error` messages still carry the value as it is, and a `clipboard` message still carries part of it if only that part was selected, so do not show the [stream](/streaming) to anyone who must not see it.
 
-The daemon keeps the value only in memory, until its tab closes. The MCP server has no sealed fill, because the value must come from a trusted caller, never from a model's tool arguments. A script or CDP client that talks to the browser without going through the daemon is not stopped by the seal.
+The daemon keeps the value only in memory and forgets it when the tab it was filled in closes, when the session closes, or when the daemon restarts. Another tab that still has it in its address shows it again. The MCP server has no sealed fill, because the value must come from a trusted caller, never from a model's tool arguments. A script or CDP client that talks to the browser without going through the daemon is not stopped by the seal.
 
 Chrome writes what a form sends into its profile: the body of a POST into its session file, the fields into its autofill database, a GET form's URL into its history, and the pages it receives into its cache. It leaves out forms with a password field. Without `--profile`, agent-browser opens Chrome's pages in an off-the-record browser context, so none of that reaches the temporary profile on disk. With `--profile` or `--extension`, Chrome keeps its default context and writes form values to that profile, sealed or not.
 
