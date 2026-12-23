@@ -1682,6 +1682,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_shutdown_does_not_wait_for_a_browser_that_hangs() {
+        let (client, _events, methods) = mock_cdp("F-MAIN").await;
+        let server = super::super::StreamServer::start(0, client.clone(), "cast".into());
+        let server = server.await.unwrap();
+        *server.cdp_session_id.write().await = Some("S-1".to_string());
+        // Holds back the first start.
+        let held = client.hold_sends().await;
+        let request = super::super::token::ws_request(server.port(), "/", Some(server.token()));
+        let _viewer = tokio_tungstenite::connect_async(request).await.unwrap();
+        while !server.is_screencasting().await {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let shutdown = tokio::spawn(async move { server.shutdown().await });
+        settle().await;
+        assert!(!shutdown.is_finished(), "the loop was not waiting");
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(5)).await;
+        tokio::time::resume();
+        let limit = std::time::Duration::from_secs(1);
+        let ended = tokio::time::timeout(limit, shutdown).await;
+        assert!(ended.is_ok(), "shutdown waited for the browser");
+
+        // The browser comes back: nothing may leave a capture on.
+        drop(held);
+        wait_for_method(&methods, STOP).await;
+        settle().await;
+        let sent = methods.lock().await;
+        assert!(!sent.iter().any(|method| method == START), "{sent:?}");
+    }
+
+    #[tokio::test]
     async fn test_config_message_ends_the_pause() {
         let (client, events, methods) = mock_cdp("F-MAIN").await;
         let server = super::super::StreamServer::start(0, client, "cast".into());
