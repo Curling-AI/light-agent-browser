@@ -1196,9 +1196,10 @@ fn write_dashboard_config(config: &DashboardConfig) -> std::io::Result<()> {
     }
 }
 
-/// Fork: what to do when `dashboard stop` cannot identify the dashboard. The
-/// pid may belong to another process by then (a stale `dashboard.pid` after a
-/// reboot), so the hint asks to check it first.
+/// Fork: what to do when `dashboard stop` does not recognize the dashboard,
+/// for example one run from a binary whose name does not start with
+/// agent-browser. The pid may belong to another process by then (a stale
+/// `dashboard.pid` after a reboot), so the hint asks to check it first.
 fn dashboard_kill_hint(pid: u32) -> String {
     format!(
         "If stop says it is not running and process {pid} is still agent-browser (check with 'ps -p {pid}', or Task Manager on Windows), kill it."
@@ -1206,8 +1207,8 @@ fn dashboard_kill_hint(pid: u32) -> String {
 }
 
 /// Fork: every refusal names the running dashboard's pid and how to stop it
-/// by hand, because on macOS `dashboard stop` cannot identify a dashboard
-/// whose install directory an upgrade or reinstall removed.
+/// by hand, for when `dashboard stop` does not recognize it
+/// (see `dashboard_kill_hint`).
 fn dashboard_config_issue(
     pid: u32,
     running: Option<&DashboardConfig>,
@@ -3240,8 +3241,8 @@ mod tests {
             access_token: None,
             ..equivalent.clone()
         };
-        // Fork: every refusal names the running dashboard's pid, since on
-        // macOS `dashboard stop` may not find one whose install was removed.
+        // Fork: every refusal names the running dashboard's pid, for when
+        // `dashboard stop` does not recognize it.
         for running in [None, Some(&bad_token), Some(&older), Some(&changed)] {
             let issue = dashboard_config_issue(4242, running, &requested).unwrap();
             assert!(issue.contains("(pid 4242)"), "{issue}");
