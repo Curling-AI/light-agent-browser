@@ -339,9 +339,9 @@ jobs:
             | tar xz -C "$RUNNER_TEMP/obscura"
           echo "OBSCURA_BIN=$RUNNER_TEMP/obscura/obscura" >> "$GITHUB_ENV"
 
-      # Fork: the only test that runs the screencast pause against real Chrome.
+      # Fork: the only tests that run the screencast pause against real Chrome.
       # Before Install Firefox, whose failure would skip it.
-      - name: Run screencast pause e2e test
+      - name: Run screencast e2e tests
         if: github.event_name == 'pull_request'
         env:
           RUST_MIN_STACK: 8388608

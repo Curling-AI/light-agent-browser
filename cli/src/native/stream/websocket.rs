@@ -1,6 +1,5 @@
 use serde_json::{json, Value};
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,7 +19,7 @@ use super::cast::CastDemands;
 use super::http::handle_http_request;
 use super::origin::is_allowed_ws_upgrade;
 use super::FirefoxTabs;
-use super::{timestamp_ms, IdleActivity, StreamFrame};
+use super::{parse_dimension, parse_quality, timestamp_ms, IdleActivity, StreamFrame};
 
 /// Highest per-client frame rate a client may request via the `config` message.
 const MAX_CONFIGURABLE_FPS: u32 = 120;
@@ -153,15 +152,34 @@ const READ_SELECTION_FOR_CUT_SCRIPT: &str = r#"(() => {
 
 /// Per-connection delivery settings, set by the client's `config` message.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-struct ClientConfig {
+pub(super) struct ClientConfig {
     /// Frames per second ceiling. 0 means uncapped.
-    max_fps: u32,
+    pub(super) max_fps: u32,
     /// Keep at most one frame in flight, awaiting the client's ack.
     ///
     /// Invariant: latest-frame-wins holds only above the socket. Frames already
     /// handed to the transport are delivered in order, so only an ack proves the
     /// client kept up. Mirrors CDP's own `Page.screencastFrameAck`.
-    ack_pacing: bool,
+    pub(super) ack_pacing: bool,
+    /// Fork: the encoding this client asks for. `None` keeps the daemon's.
+    pub(super) quality: Option<i32>,
+    pub(super) max_width: Option<u32>,
+    pub(super) max_height: Option<u32>,
+}
+
+/// Fork: sets an encoding field from a `config` message, by the rules of the
+/// `AGENT_BROWSER_STREAM_*` variables. `null` returns to the daemon's value.
+fn set_encoding<T>(
+    field: &mut Option<T>,
+    value: Option<&Value>,
+    parse: fn(&str) -> Option<T>,
+) -> bool {
+    let next = match value {
+        Some(Value::Null) => Some(None),
+        Some(Value::Number(number)) => parse(&number.to_string()).map(Some),
+        _ => None,
+    };
+    next.map(|next| *field = next).is_some()
 }
 
 /// Parse a client `config` message into the settings it changes, leaving the
@@ -191,6 +209,13 @@ fn apply_config(current: ClientConfig, parsed: &Value) -> Option<ClientConfig> {
             _ => {}
         }
     }
+    changed |= set_encoding(&mut next.quality, parsed.get("quality"), parse_quality);
+    changed |= set_encoding(&mut next.max_width, parsed.get("maxWidth"), parse_dimension);
+    changed |= set_encoding(
+        &mut next.max_height,
+        parsed.get("maxHeight"),
+        parse_dimension,
+    );
 
     if changed {
         Some(next)
@@ -199,11 +224,13 @@ fn apply_config(current: ClientConfig, parsed: &Value) -> Option<ClientConfig> {
     }
 }
 
-/// Settings declared on the WebSocket URL, applied before the first frame.
+/// Settings declared on the WebSocket URL. `pacing` and `maxFps` apply before the
+/// first frame. The encoding applies when the capture starts again, so a cached
+/// opening frame can still have the previous one.
 ///
-/// Invariant: only the URL can govern the opening frame, since the cached frame
-/// is written before a `config` message can arrive. An unparsable value leaves
-/// the default; a later `config` still wins.
+/// Invariant: only the URL can set `pacing` and `maxFps` for the opening frame,
+/// since the cached frame is written before a `config` message can arrive. An
+/// unparsable value leaves the default; a later `config` still wins.
 fn config_from_upgrade(request: &str) -> ClientConfig {
     let mut cfg = ClientConfig::default();
     let Some(query) = request
@@ -232,6 +259,9 @@ fn config_from_upgrade(request: &str) -> ClientConfig {
                 "push" => cfg.ack_pacing = false,
                 _ => {}
             },
+            "quality" => cfg.quality = parse_quality(value),
+            "maxWidth" => cfg.max_width = parse_dimension(value),
+            "maxHeight" => cfg.max_height = parse_dimension(value),
             _ => {}
         }
     }
@@ -492,7 +522,8 @@ async fn handle_ws_client(
     };
 
     // Before the count, so the CDP loop never sees a client without its demand.
-    let demand = cast.register(initial_config.max_fps);
+    let (config_tx, mut config_rx) = watch::channel::<ClientConfig>(initial_config);
+    let demand = cast.register(config_rx.clone());
     {
         let mut count = client_count.lock().await;
         *count += 1;
@@ -502,7 +533,6 @@ async fn handle_ws_client(
 
     // Watch channels, not atomics, so a mid-stream change wakes the writer's
     // select! below instead of leaving it asleep on a stale deadline.
-    let (config_tx, mut config_rx) = watch::channel::<ClientConfig>(initial_config);
     let (ack_tx, mut ack_rx) = watch::channel::<u64>(0);
     let (reply_tx, mut reply_rx) = mpsc::channel::<String>(16);
     // Spawned before the status, tabs and seed writes below: those are
@@ -618,9 +648,7 @@ async fn handle_ws_client(
                 // Loosening the cap pulls the deadline into the past, so a
                 // pending frame goes out at once.
                 next_allowed = deadline_from(last_sent, cfg.max_fps);
-                if demand.swap(cfg.max_fps, Ordering::SeqCst) != cfg.max_fps {
-                    client_notify.notify_one();
-                }
+                client_notify.notify_one();
                 // Leaving ack pacing releases a frame that is still waiting on
                 // an acknowledgement the client will now never send.
                 if !cfg.ack_pacing {
@@ -1258,6 +1286,33 @@ mod tests {
             config_from_upgrade(&upgrade("/?maxFps=4294967297")).max_fps,
             MAX_CONFIGURABLE_FPS
         );
+    }
+
+    #[test]
+    fn test_client_encoding_from_url_and_config() {
+        let fields = |cfg: ClientConfig| (cfg.quality, cfg.max_width, cfg.max_height);
+        let url = "/?quality=500&maxWidth=640&maxHeight=360";
+        let asked = config_from_upgrade(&upgrade(url));
+        assert_eq!(fields(asked), (Some(100), Some(640), Some(360)));
+        for bad in [
+            "/?quality=high&maxWidth=0&maxHeight=2147483648",
+            "/?maxWidth=",
+        ] {
+            let cfg = config_from_upgrade(&upgrade(bad));
+            assert_eq!(fields(cfg), (None, None, None), "{bad}");
+        }
+
+        let update = |msg: Value| apply_config(asked, &msg).map(fields);
+        let next = update(json!({"quality": 0, "maxWidth": null}));
+        assert_eq!(next, Some((Some(0), None, Some(360))));
+        // An unusable value does not undo a usable one beside it.
+        let next = update(json!({"quality": -5, "maxWidth": 0, "maxHeight": 90}));
+        assert_eq!(next, Some((Some(0), Some(640), Some(90))));
+        for bad in [json!("50"), json!(50.5), json!([50]), json!(4294967297u64)] {
+            let msg = json!({"quality": bad, "maxWidth": bad, "maxHeight": bad});
+            let same = update(msg.clone());
+            assert_eq!(same, None, "{msg}");
+        }
     }
 
     #[test]

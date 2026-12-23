@@ -172,13 +172,7 @@ pub(super) async fn cdp_event_loop(
                     crate::native::actions::engine_has_chrome_extensions(&eng);
                 let supports_same_document_navigation = true;
 
-                let cast_params = json!({
-                    "format": "jpeg",
-                    "quality": screencast_config.quality,
-                    "maxWidth": screencast_config.max_width.unwrap_or(vw),
-                    "maxHeight": screencast_config.max_height.unwrap_or(vh),
-                    "everyNthFrame": 1,
-                });
+                let cast_params = cast.params(&screencast_config, vw, vh);
                 let mut pacer = Pacer::new(
                     Arc::clone(&client_arc),
                     session_id.clone(),
@@ -316,6 +310,7 @@ pub(super) async fn cdp_event_loop(
                             if std::mem::replace(&mut demand, new_demand) != new_demand {
                                 pacer.hurry();
                             }
+                            pacer.update(cast.params(&screencast_config, vw, vh));
                         }
                         _ = pacer.due() => pacer.resume(&mut event_rx, &mut queued_events).await,
                         event = async {
@@ -600,6 +595,7 @@ pub async fn ack_screencast_frame(
 
 #[cfg(test)]
 mod tests {
+    use super::super::websocket::ClientConfig;
     use super::*;
     use futures_util::{SinkExt, StreamExt};
     use tokio::sync::mpsc;
@@ -1498,6 +1494,13 @@ mod tests {
     const START: &str = r#"Page.startScreencast "S-1""#;
     const STOP: &str = r#"Page.stopScreencast "S-1""#;
 
+    fn capped(max_fps: u32) -> ClientConfig {
+        ClientConfig {
+            max_fps,
+            ..Default::default()
+        }
+    }
+
     /// Waits until the loop has sent exactly these screencast commands.
     async fn expect_casts(harness: &LoopHarness, expected: &[&str]) {
         let mut casts = Vec::new();
@@ -1546,7 +1549,7 @@ mod tests {
     async fn test_cast_pauses_between_changed_frames() {
         let mut harness = start_loop(Some("S-1"), "F-MAIN").await;
         next_message_of_type(&mut harness.messages, "status").await;
-        let demand = harness.cast.register(1);
+        let demand = harness.cast.register_test(capped(1));
         publish_frame_and_wait(&mut harness, "S-1", 1, "a").await;
         expect_casts(&harness, &[START, STOP]).await;
         // Already on its way when the pause began: shown, but no second stop.
@@ -1575,7 +1578,7 @@ mod tests {
         let mut casts = vec![START, STOP, START, STOP, START];
         *harness.client_count.lock().await = 2;
         for fps in [10, 11, 10, 11, 1] {
-            demand.store(fps, std::sync::atomic::Ordering::SeqCst);
+            demand.0.send_modify(|config| config.max_fps = fps);
             harness.client_notify.notify_one();
             loop_barrier(&mut harness).await;
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -1887,7 +1890,7 @@ mod tests {
                 mock_cdp_with_rebind_events("F-MAIN", std::time::Duration::ZERO, 1).await;
             let mut harness = start_loop_with_client(Some("S-1"), client, events, methods).await;
             next_message_of_type(&mut harness.messages, "status").await;
-            let _demand = harness.cast.register(1);
+            let _demand = harness.cast.register_test(capped(1));
             publish_frame_and_wait(&mut harness, "S-1", 1, "a").await;
             expect_casts(&harness, &[START, STOP]).await;
             *harness.client_count.lock().await = clients;
@@ -1907,6 +1910,118 @@ mod tests {
                 .unwrap();
             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
             expect_casts(&harness, &casts).await;
+            stop_loop(harness).await;
+        }
+    }
+
+    /// A client that follows the size of a panel, for example.
+    #[tokio::test]
+    async fn test_encoding_changes_do_not_hold_back_every_frame() {
+        for max_fps in [0, 1] {
+            let mut harness = start_loop(Some("S-1"), "F-MAIN").await;
+            let demand = harness.cast.register_test(capped(max_fps));
+            next_message_of_type(&mut harness.messages, "status").await;
+            for (cast, first) in [(1, 10), (2, 20)] {
+                let casts = [START, STOP, START, STOP, START];
+                expect_casts(&harness, &casts[..cast as usize * 2 - 1]).await;
+                for quality in first..first + 5 {
+                    demand
+                        .0
+                        .send_modify(|config| config.quality = Some(quality));
+                    harness.client_notify.notify_one();
+                    loop_barrier(&mut harness).await;
+                }
+                settle().await;
+                expect_casts(&harness, &casts[..cast as usize * 2 - 1]).await;
+                // The frame arrives, and the last change applies right after it.
+                publish_frame_and_wait(&mut harness, "S-1", cast, "a").await;
+                expect_casts(&harness, &casts[..cast as usize * 2 + 1]).await;
+            }
+            // Without another change, the next frame does not restart it.
+            publish_frame_and_wait(&mut harness, "S-1", 3, "b").await;
+            settle().await;
+            let casts = [START, STOP, START, STOP, START, STOP];
+            expect_casts(&harness, &casts[..5 + max_fps as usize]).await;
+            stop_loop(harness).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn test_encoding_change_applies_while_frames_are_queued() {
+        const FRAMES: usize = 50;
+        let (client, events, methods) = mock_cdp("F-MAIN").await;
+        let mut harness =
+            start_loop_with_client(Some("S-1"), client.clone(), events, methods).await;
+        next_message_of_type(&mut harness.messages, "status").await;
+        let demand = harness.cast.register_test(capped(0));
+        expect_casts(&harness, &[START]).await;
+        demand.0.send_modify(|config| config.quality = Some(20));
+        harness.client_notify.notify_one();
+        loop_barrier(&mut harness).await;
+
+        // The loop waits to acknowledge the first frame while the others arrive.
+        let held = client.hold_sends().await;
+        for data in 0..FRAMES {
+            let params = json!({ "sessionId": 1, "data": data.to_string(), "metadata": {} });
+            let event = json!({
+                "method": "Page.screencastFrame", "sessionId": "S-1", "params": params
+            });
+            harness.events.send(event).unwrap();
+        }
+        settle().await;
+        drop(held);
+        expect_casts(&harness, &[START, STOP, START]).await;
+        let sent = harness.methods.lock().await.clone();
+        let acks = sent.iter().filter(|m| *m == "Page.screencastFrameAck");
+        assert!(acks.count() < FRAMES, "restarted only after the last frame");
+        stop_loop(harness).await;
+    }
+
+    #[tokio::test]
+    async fn test_encoding_change_sends_nothing_to_an_engine_without_screencast() {
+        let (client, events, methods) = mock_cdp("F-MAIN").await;
+        let mut harness =
+            start_loop_with_client_and_engine(Some("S-1"), client, events, methods, "lightpanda")
+                .await;
+        next_message_of_type(&mut harness.messages, "status").await;
+        let demand = harness.cast.register_test(capped(15));
+        demand.0.send_modify(|config| config.quality = Some(20));
+        harness.client_notify.notify_one();
+        settle().await;
+        expect_casts(&harness, &[]).await;
+        stop_loop(harness).await;
+    }
+
+    #[tokio::test]
+    async fn test_encoding_change_restarts_the_cast_without_old_frames() {
+        for (max_fps, casts) in [
+            (0, vec![START, STOP, START]),
+            (1, vec![START, STOP, STOP, START]),
+        ] {
+            // The browser answers the first stop only after the event below.
+            let (client, events, methods) =
+                mock_cdp_with_rebind_events("F-MAIN", std::time::Duration::ZERO, 1).await;
+            let mut harness = start_loop_with_client(Some("S-1"), client, events, methods).await;
+            next_message_of_type(&mut harness.messages, "status").await;
+            publish_frame_and_wait(&mut harness, "S-1", 1, "first").await;
+            let demand = harness.cast.register_test(capped(max_fps));
+            harness.client_notify.notify_one();
+            loop_barrier(&mut harness).await;
+            expect_casts(&harness, &[START]).await;
+
+            publish_frame_and_wait(&mut harness, "S-1", 1, "a").await;
+            demand.0.send_modify(|config| config.quality = Some(20));
+            harness.client_notify.notify_one();
+            expect_casts(&harness, &[START, STOP]).await;
+            let late = json!({
+                "method": "Page.screencastFrame",
+                "sessionId": "S-1",
+                "params": { "sessionId": 1, "data": "old encoding" }
+            });
+            harness.events.send(late).unwrap();
+            expect_casts(&harness, &casts).await;
+            loop_barrier(&mut harness).await;
+            assert!(!harness.frames.has_changed().unwrap(), "old frame shown");
             stop_loop(harness).await;
         }
     }

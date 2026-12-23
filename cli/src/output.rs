@@ -5472,12 +5472,16 @@ Notes:
     {"type":"config","maxFps":N} (1-120, 0 = uncapped, per client).
     On Chrome, when every client's cap is between 1 and 30, the browser also
     captures at the highest of those caps, which lowers its CPU use.
+  - On Chrome only, clients can also ask for "quality" (0-100), "maxWidth" and
+    "maxHeight" in the same message or on the URL. null returns to the
+    AGENT_BROWSER_STREAM_* value. All clients share one capture, so the highest
+    value of each field applies to everyone.
   - Clients that send {"type":"config","pacing":"ack"} receive one frame at
     a time and acknowledge it with {"type":"ack","seq":N}, so a client that
     stalls never drains a backlog of stale frames. Default is "push", where
     frames already handed to the transport are delivered in order.
-  - Both settings can be declared on the URL instead, which is the only way
-    to cover the opening frame: ws://127.0.0.1:<port>/?pacing=ack&maxFps=10
+  - "pacing" and "maxFps" can be declared on the URL instead, which is the only
+    way to cover the opening frame: ws://127.0.0.1:<port>/?pacing=ack&maxFps=10
   - Mouse input and action boxes use the page's CSS pixels. On a displayed
     frame, x * pageScaleFactor / deviceWidth, from that frame's metadata, is
     the fraction of its width; use deviceHeight for y. The status message's
@@ -6516,9 +6520,9 @@ Environment:
   AGENT_BROWSER_STATE_EXPIRE_DAYS Auto-delete saved states older than N days (default: 30)
   AGENT_BROWSER_ENCRYPTION_KEY   64-char hex key for AES-256-GCM session encryption
   AGENT_BROWSER_STREAM_PORT      Override WebSocket streaming port (default: OS-assigned)
-  AGENT_BROWSER_STREAM_QUALITY   JPEG quality 0-100 (default: 80)
-  AGENT_BROWSER_STREAM_MAX_WIDTH  Cap frame width in pixels (default: the viewport)
-  AGENT_BROWSER_STREAM_MAX_HEIGHT Cap frame height in pixels (default: the viewport)
+  AGENT_BROWSER_STREAM_QUALITY   JPEG quality 0-100 for clients that set none (default: 80)
+  AGENT_BROWSER_STREAM_MAX_WIDTH  Frame width cap for clients that set none (default: the viewport)
+  AGENT_BROWSER_STREAM_MAX_HEIGHT Frame height cap for clients that set none (default: the viewport)
   AGENT_BROWSER_STREAM_DISABLE_COMMAND
                                  Turn off /api/command on the stream port (1, true, yes, on); read when the daemon starts
   AGENT_BROWSER_DASHBOARD_ALLOWED_ORIGINS
