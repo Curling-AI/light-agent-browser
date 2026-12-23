@@ -539,7 +539,7 @@ pub(super) async fn cdp_event_loop(
                 end_capture(&client, session_id.as_deref(), &screencasting, &cast, false).await;
             } else {
                 *screencasting.lock().await = false;
-                cast.set_explicit(None);
+                *cast.explicit.lock().await = None;
             }
         }
     }
@@ -1654,7 +1654,7 @@ mod tests {
             mock_cdp_with_rebind_events("F-MAIN", std::time::Duration::ZERO, 1).await;
         let mut harness = start_loop_with_client(Some("S-1"), client, events, methods).await;
         // Set before the loop, which shares this thread, runs for the first time.
-        harness.cast.set_explicit(Some("S-2"));
+        *harness.cast.explicit.lock().await = Some("S-2".to_string());
         *harness.screencasting.lock().await = true;
         settle().await;
         // Its last frame, in a format that the clients do not expect.
@@ -1667,7 +1667,7 @@ mod tests {
         next_message_of_type(&mut harness.messages, "status").await;
         expect_casts(&harness, &[r#"Page.stopScreencast "S-2""#, START]).await;
         assert!(*harness.screencasting.lock().await);
-        assert!(!harness.cast.is_explicit("S-2"));
+        assert_eq!(*harness.cast.explicit.lock().await, None);
         loop_barrier(&mut harness).await;
         // Chrome can send one after it answers the stop too.
         let late = json!({
@@ -1733,6 +1733,18 @@ mod tests {
         harness.task.abort();
     }
 
+    /// After a rebind, a frame of the capture before it can come late.
+    #[tokio::test]
+    async fn test_late_frame_does_not_answer_a_refused_start() {
+        let mut harness = start_loop(Some("S-REFUSED"), "F-MAIN").await;
+        next_message_of_type(&mut harness.messages, "status").await;
+        publish_frame_and_wait(&mut harness, "S-REFUSED", 1, "late").await;
+        let start = r#"Page.startScreencast "S-REFUSED""#;
+        let stop = r#"Page.stopScreencast "S-REFUSED""#;
+        expect_casts(&harness, &[start, stop, start]).await;
+        harness.task.abort();
+    }
+
     #[tokio::test]
     async fn test_refused_start_is_repeated_until_accepted() {
         let mut harness = start_loop(Some("S-1"), "F-MAIN").await;
@@ -1791,7 +1803,7 @@ mod tests {
             assert!(cleared.is_ok(), "the loop waited for the browser");
             assert!(harness.frames.borrow().is_none(), "stale frame kept");
             settle().await;
-            let ending = harness.cast.order.try_lock().is_err();
+            let ending = harness.cast.explicit.try_lock().is_err();
             assert!(ending, "an explicit start now would be forgotten");
             assert!(harness.screencasting.try_lock().is_ok(), "readers wait");
             harness
