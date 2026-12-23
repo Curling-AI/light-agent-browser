@@ -25,6 +25,9 @@ pub enum SessionFile {
     Config,
     /// Port of the stream server.
     Stream,
+    /// Fork: bearer token of the stream server, owner-only on Unix (see
+    /// `native::stream::token`).
+    StreamToken,
     /// Browser engine, read by dashboard discovery.
     Engine,
     /// Browser provider, read by dashboard discovery.
@@ -65,6 +68,7 @@ impl SessionFile {
         SessionFile::Version,
         SessionFile::Config,
         SessionFile::Stream,
+        SessionFile::StreamToken,
         SessionFile::Engine,
         SessionFile::Provider,
         SessionFile::Extensions,
@@ -85,6 +89,7 @@ impl SessionFile {
             SessionFile::Version => "version",
             SessionFile::Config => "config",
             SessionFile::Stream => "stream",
+            SessionFile::StreamToken => "stream-token",
             SessionFile::Engine => "engine",
             SessionFile::Provider => "provider",
             SessionFile::Extensions => "extensions",
@@ -107,6 +112,7 @@ impl SessionFile {
             | SessionFile::Version
             | SessionFile::Config
             | SessionFile::Stream
+            | SessionFile::StreamToken
             | SessionFile::Engine
             | SessionFile::Provider
             | SessionFile::Extensions

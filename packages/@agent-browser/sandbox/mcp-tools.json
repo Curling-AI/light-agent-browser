@@ -767,7 +767,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Start dashboard server. Loopback access requires no token. When the dashboard is exposed through a reverse proxy, configure its exact browser origin with allowedOrigins and open the returned private URL. Stop a running dashboard before changing its port or allowed origins.",
+      "description": "Start dashboard server. Loopback access requires no token. When the dashboard is exposed through a reverse proxy, configure its exact browser origin with allowedOrigins and open the returned private URL. Stop a running dashboard before changing its port or allowed origins, or after upgrading agent-browser.",
       "inputSchema": {
         "properties": {
           "allowedOrigins": {
@@ -4318,7 +4318,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Enable runtime WebSocket streaming.",
+      "description": "Enable runtime WebSocket streaming. Clients of the stream port must send Authorization: Bearer <token>, with the token read from <session>.stream-token in the socket directory.",
       "inputSchema": {
         "properties": {
           "port": {
@@ -4342,7 +4342,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Show streaming status.",
+      "description": "Show streaming status. Clients of the stream port must send Authorization: Bearer <token>, with the token read from <session>.stream-token in the socket directory.",
       "inputSchema": {
         "properties": {
           "session": {

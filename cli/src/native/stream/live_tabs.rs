@@ -208,14 +208,16 @@ mod tests {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream};
 
+        use crate::native::stream::token::ws_request;
+
         let (client, _) = mock_cdp(|_| Ok(json!({ "targetInfos": [] }))).await;
         let (mut state, _messages) = session(client, 1).await;
         let server = state.stream_server.clone().unwrap();
-        let address = format!("ws://127.0.0.1:{}", server.port());
+        let address = || ws_request(server.port(), "/", Some(server.token()));
         let (url, asked) = silent_key_server().await;
         *server.client_slot.write().await = Some(Arc::new(CdpClient::connect(&url).await.unwrap()));
 
-        let (mut ws, _) = tokio_tungstenite::connect_async(&address).await.unwrap();
+        let (mut ws, _) = tokio_tungstenite::connect_async(address()).await.unwrap();
         let cut = json!({ "type": "input_read_clipboard", "cut": true });
         ws.send(Message::Text(cut.to_string())).await.unwrap();
         let deadline = Duration::from_secs(5);
@@ -236,7 +238,7 @@ mod tests {
 
         // More than the socket buffers hold, so the greeting stops midway.
         *server.last_tabs.write().await = vec![json!({ "title": "x".repeat(32 << 20) })];
-        let (mut ws, _) = tokio_tungstenite::connect_async(&address).await.unwrap();
+        let (mut ws, _) = tokio_tungstenite::connect_async(address()).await.unwrap();
         let status = tokio::time::timeout(deadline, ws.next()).await;
         assert!(status.expect("no status").unwrap().unwrap().is_text());
         let MaybeTlsStream::Plain(socket) = ws.get_ref() else {

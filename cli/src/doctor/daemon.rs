@@ -59,12 +59,8 @@ pub(super) fn check(checks: &mut Vec<Check>) {
 
     if let Some(dashboard) = inventory.dashboard {
         if dashboard.alive {
-            checks.push(Check::new(
-                "daemon.dashboard",
-                category,
-                Status::Pass,
-                format!("Dashboard server running (pid {})", dashboard.pid),
-            ));
+            // Fork: the check also compares the dashboard's version.
+            checks.push(super::dashboard_version::check(dashboard.pid));
         }
     }
 }

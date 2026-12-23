@@ -5,6 +5,7 @@ mod discovery;
 mod http;
 pub(crate) mod live_tabs;
 pub(crate) mod origin;
+pub(crate) mod token;
 mod websocket;
 
 use crate::native::bidi::stream::FirefoxLive;
@@ -279,6 +280,8 @@ pub struct StreamServer {
     shutdown_tx: watch::Sender<bool>,
     accept_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     cdp_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Fork: bearer token for the port (see `token`).
+    auth: Arc<token::StreamAuth>,
 }
 
 impl StreamServer {
@@ -449,6 +452,7 @@ impl StreamServer {
         allow_port_fallback: bool,
         idle_activity: Arc<IdleActivity>,
     ) -> Result<(Self, Arc<RwLock<Option<Arc<CdpClient>>>>), String> {
+        let auth = Arc::new(token::StreamAuth::new()?);
         let addr = format!("127.0.0.1:{}", preferred_port);
         let listener = match TcpListener::bind(&addr).await {
             Ok(l) => l,
@@ -499,6 +503,7 @@ impl StreamServer {
         let session_name_clone = session_id.clone();
         let frame_watch_accept = frame_watch_rx.clone();
         let firefox_live_accept = firefox_live.clone();
+        let auth_accept = auth.clone();
         let accept_task = tokio::spawn(async move {
             websocket::accept_loop(
                 listener,
@@ -519,6 +524,7 @@ impl StreamServer {
                 recording_clone,
                 accept_shutdown_rx,
                 session_name_clone,
+                auth_accept,
             )
             .await;
         });
@@ -580,6 +586,7 @@ impl StreamServer {
                 shutdown_tx,
                 accept_task: Mutex::new(Some(accept_task)),
                 cdp_task: Mutex::new(Some(cdp_task)),
+                auth,
             },
             client_slot,
         ))
@@ -685,6 +692,24 @@ impl StreamServer {
             "success": success,
             "data": data,
             "duration_ms": duration_ms,
+            "timestamp": timestamp_ms(),
+        });
+        let _ = self.frame_tx.send(msg.to_string());
+    }
+
+    /// Fork: broadcast that the agent is about to act on the page, and where.
+    /// Takes nothing a command may carry as text (action_event.rs).
+    pub(crate) fn broadcast_action(
+        &self,
+        kind: &'static str,
+        rect: Option<&crate::native::screenshot::Rect>,
+    ) {
+        // A frame of another origin can fake the size its box is scaled by.
+        let rect = rect.filter(|r| [r.x, r.y, r.width, r.height].iter().all(|n| n.is_finite()));
+        let msg = json!({
+            "type": "action",
+            "kind": kind,
+            "box": rect.map(|r| json!({ "x": r.x, "y": r.y, "width": r.width, "height": r.height })),
             "timestamp": timestamp_ms(),
         });
         let _ = self.frame_tx.send(msg.to_string());
@@ -888,13 +913,10 @@ mod tests {
     }
 
     async fn try_connect_with_origin(
-        port: u16,
+        server: &StreamServer,
         origin: &str,
     ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
-        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-        let mut request = format!("ws://127.0.0.1:{port}/")
-            .into_client_request()
-            .unwrap();
+        let mut request = token::ws_request(server.port(), "/", Some(server.token()));
         request
             .headers_mut()
             .insert("origin", origin.parse().unwrap());
@@ -915,7 +937,7 @@ mod tests {
         let port = server.port();
 
         for origin in refused_origins(port) {
-            let result = try_connect_with_origin(port, &origin).await;
+            let result = try_connect_with_origin(&server, &origin).await;
             assert!(
                 matches!(
                     result,
@@ -925,10 +947,10 @@ mod tests {
                 "{origin} must be refused with 403: {result:?}"
             );
         }
-        try_connect_with_origin(port, &same_origin(port))
+        try_connect_with_origin(&server, &same_origin(port))
             .await
             .expect("same origin connects");
-        connect_client(port).await;
+        connect_client(&server).await;
 
         server.shutdown().await;
     }
@@ -961,15 +983,15 @@ mod tests {
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >;
 
-    async fn connect_client(port: u16) -> WsClient {
-        connect_client_to(port, "/").await
+    async fn connect_client(server: &StreamServer) -> WsClient {
+        connect_client_to(server, "/").await
     }
 
-    async fn connect_client_to(port: u16, target: &str) -> WsClient {
-        let (ws, _) =
-            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}{}", port, target))
-                .await
-                .expect("client connect");
+    async fn connect_client_to(server: &StreamServer, target: &str) -> WsClient {
+        let request = token::ws_request(server.port(), target, Some(server.token()));
+        let (ws, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .expect("client connect");
         ws
     }
 
@@ -1052,7 +1074,7 @@ mod tests {
         for (current, expected) in [(vec![tab], hidden), (Vec::new(), json!([]))] {
             // More than the socket buffers hold, so the server stops in it.
             *server.last_tabs.write().await = vec![json!({ "title": "x".repeat(15 << 20) })];
-            let (mut ws, _status) = read(connect_client(server.port()).await).await;
+            let (mut ws, _status) = read(connect_client(&server).await).await;
             let tokio_tungstenite::MaybeTlsStream::Plain(socket) = ws.get_ref() else {
                 panic!("a plain socket")
             };
@@ -1102,9 +1124,9 @@ mod tests {
             .await
             .unwrap();
         let mut messages = server.frame_tx.subscribe();
-        let port = server.port();
+        let shared = &server;
         let served = || async move {
-            let mut ws = connect_client(port).await;
+            let mut ws = connect_client(shared).await;
             let mut greeting = String::new();
             while !greeting.contains(r#""type":"tabs""#) {
                 greeting = ws
@@ -1116,10 +1138,14 @@ mod tests {
                     .unwrap()
                     .to_string();
             }
+            let (port, token) = (shared.port(), shared.token());
             let mut http = tokio::net::TcpStream::connect(("127.0.0.1", port))
                 .await
                 .unwrap();
-            let request = format!("GET /api/tabs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+            let request = format!(
+                "GET /api/tabs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+                 Authorization: Bearer {token}\r\n\r\n"
+            );
             http.write_all(request.as_bytes()).await.unwrap();
             let mut api = String::new();
             http.read_to_string(&mut api).await.unwrap();
@@ -1174,7 +1200,7 @@ mod tests {
         server.broadcast_frame(r#"{"type":"frame","data":"stale"}"#);
         server.broadcast_frame(r#"{"type":"frame","data":"fresh"}"#);
 
-        let mut ws = connect_client(server.port()).await;
+        let mut ws = connect_client(&server).await;
         let frame = next_frame(&mut ws).await;
         assert_eq!(frame.get("data").and_then(|v| v.as_str()), Some("fresh"));
 
@@ -1213,7 +1239,7 @@ mod tests {
         let current = server.firefox_live.read().await.clone().unwrap();
         assert!(Arc::ptr_eq(&current.modifiers, &live.modifiers));
         assert_eq!(current.modifiers.lock().await.get("ctx-old"), Some(&8));
-        let mut ws = connect_client(server.port()).await;
+        let mut ws = connect_client(&server).await;
         expect_no_frame(&mut ws, 200).await;
         server.shutdown().await;
     }
@@ -1239,7 +1265,7 @@ mod tests {
             .await;
         server.broadcast_frame(r#"{"type":"frame","data":"old-tab"}"#);
 
-        let mut ws = connect_client(server.port()).await;
+        let mut ws = connect_client(&server).await;
         assert_eq!(next_frame(&mut ws).await["data"], "old-tab");
 
         server.set_firefox_live(None).await;
@@ -1277,7 +1303,7 @@ mod tests {
             .bind_cdp_session_and_broadcast_tabs(Some("S-NEW".to_string()), &[])
             .await;
 
-        let mut ws = connect_client(server.port()).await;
+        let mut ws = connect_client(&server).await;
         expect_no_frame(&mut ws, 200).await;
 
         server.shutdown().await;
@@ -1297,7 +1323,7 @@ mod tests {
         server.broadcast_frame(r#"{"type":"frame","data":"old-size"}"#);
         server.set_viewport(800, 600).await;
 
-        let mut ws = connect_client(server.port()).await;
+        let mut ws = connect_client(&server).await;
         expect_no_frame(&mut ws, 200).await;
 
         server.shutdown().await;
@@ -1318,7 +1344,7 @@ mod tests {
         .expect("server start");
         let meta = FrameMetadata::default();
 
-        let mut ws = connect_client_to(server.port(), "/?pacing=ack").await;
+        let mut ws = connect_client_to(&server, "/?pacing=ack").await;
         server.broadcast_screencast_frame("aaa", &meta);
         let first = next_frame(&mut ws).await;
         let wire_seq = first
@@ -1357,7 +1383,7 @@ mod tests {
                 .expect("server start");
 
         let connected_floor = Arc::strong_count(&idle);
-        let _ws = connect_client(server.port()).await;
+        let _ws = connect_client(&server).await;
 
         // Park the writer: frames pile up and nothing is ever read.
         let big = "x".repeat(256 * 1024);
@@ -1413,7 +1439,7 @@ mod tests {
         .expect("server start");
 
         server.broadcast_frame(r#"{"type":"frame","seq":1,"data":"seed"}"#);
-        let mut ws = connect_client_to(server.port(), "/?maxFps=2").await;
+        let mut ws = connect_client_to(&server, "/?maxFps=2").await;
 
         let seed = next_frame(&mut ws).await;
         assert_eq!(seed.get("seq").and_then(|v| v.as_u64()), Some(1));
@@ -1440,7 +1466,7 @@ mod tests {
         .await
         .expect("server start");
 
-        let mut ws = connect_client_to(server.port(), "/?maxFps=1").await;
+        let mut ws = connect_client_to(&server, "/?maxFps=1").await;
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
         let sent_at = tokio::time::Instant::now();
@@ -1468,7 +1494,7 @@ mod tests {
         .await
         .expect("server start");
 
-        let mut ws = connect_client(server.port()).await;
+        let mut ws = connect_client(&server).await;
         ws.send(Message::Text(r#"{"type":"config","maxFps":1}"#.to_string()))
             .await
             .expect("send config");
@@ -1526,7 +1552,7 @@ mod tests {
         .await
         .expect("server start");
 
-        let mut ws = connect_client(server.port()).await;
+        let mut ws = connect_client(&server).await;
         ws.send(Message::Text(
             r#"{"type":"config","pacing":"ack"}"#.to_string(),
         ))
@@ -1568,7 +1594,7 @@ mod tests {
         .expect("server start");
 
         server.broadcast_frame(r#"{"type":"frame","seq":1,"data":"seed"}"#);
-        let mut ws = connect_client_to(server.port(), "/?pacing=ack").await;
+        let mut ws = connect_client_to(&server, "/?pacing=ack").await;
 
         let frame = next_frame(&mut ws).await;
         assert_eq!(frame.get("seq").and_then(|v| v.as_u64()), Some(1));
@@ -1601,7 +1627,7 @@ mod tests {
         .await
         .expect("server start");
 
-        let mut ws = connect_client(server.port()).await;
+        let mut ws = connect_client(&server).await;
         ws.send(Message::Text(
             r#"{"type":"config","pacing":"ack"}"#.to_string(),
         ))
@@ -1639,7 +1665,7 @@ mod tests {
         .await
         .expect("server start");
 
-        let mut ws = connect_client(server.port()).await;
+        let mut ws = connect_client(&server).await;
         ws.send(Message::Text(
             r#"{"type":"config","pacing":"ack"}"#.to_string(),
         ))
@@ -1680,7 +1706,7 @@ mod tests {
         )
         .await
         .expect("server start");
-        let mut ws = connect_client(first.port()).await;
+        let mut ws = connect_client(&first).await;
         first.broadcast_screencast_frame("aaa", &meta);
         let before = next_frame(&mut ws)
             .await
@@ -1697,7 +1723,7 @@ mod tests {
         )
         .await
         .expect("server restart");
-        let mut ws2 = connect_client(second.port()).await;
+        let mut ws2 = connect_client(&second).await;
         second.broadcast_screencast_frame("bbb", &meta);
         let after = next_frame(&mut ws2)
             .await
@@ -1729,7 +1755,7 @@ mod tests {
         .await
         .expect("server start");
 
-        let mut ws = connect_client(server.port()).await;
+        let mut ws = connect_client(&server).await;
         for msg in [
             r#"{"type":"config","maxFps":30}"#,
             r#"{"type":"config","pacing":"ack"}"#,
@@ -1760,7 +1786,7 @@ mod tests {
         .await
         .expect("server start");
 
-        let mut ws = connect_client(server.port()).await;
+        let mut ws = connect_client(&server).await;
         // Timed, because asserting only that both frames arrive passes at any
         // rate: a 1 fps default still delivers two, a second apart.
         let started = tokio::time::Instant::now();
@@ -1795,7 +1821,7 @@ mod tests {
         .await
         .expect("server start");
 
-        let mut ws = connect_client(server.port()).await;
+        let mut ws = connect_client(&server).await;
         ws.send(Message::Text(r#"{"type":"config","maxFps":1}"#.to_string()))
             .await
             .expect("send config");

@@ -11,6 +11,7 @@
 pub(crate) mod chrome;
 mod config;
 mod daemon;
+mod dashboard_version; // Fork
 mod environment;
 pub(crate) mod ffmpeg;
 mod fix;
