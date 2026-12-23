@@ -1165,10 +1165,14 @@ async fn placed_node_click_point(
     )
     .await
     {
-        Ok(through_label) => Ok(Some(PlacedClickPoint {
-            point,
-            through_label,
-        })),
+        Ok(through_label) => {
+            let own_box = (!through_label).then_some(object_id);
+            super::action_event::measure(client, session_id, own_box).await;
+            Ok(Some(PlacedClickPoint {
+                point,
+                through_label,
+            }))
+        }
         Err(error) if require_actionable => label_geometry_point(
             client,
             session_id,
@@ -2097,7 +2101,10 @@ async fn resolve_by_selector(
         let y = val.get("y").and_then(|v| v.as_f64());
 
         match (x, y) {
-            (Some(x), Some(y)) => Ok((x, y)),
+            (Some(x), Some(y)) => {
+                super::action_event::measure(client, session_id, Some(&object_id)).await;
+                Ok((x, y))
+            }
             _ => Err(format!("Element not found: {}", selector)),
         }
     }

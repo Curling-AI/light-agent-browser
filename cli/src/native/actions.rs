@@ -6032,7 +6032,12 @@ async fn execute_command_inner(
                 .await),
             }
         }
-        _ => dispatch_cdp_action(action, dispatch_cmd, state, run_flow.take()).await,
+        _ => {
+            // Fork: tells the stream's viewers what comes next (action_event.rs).
+            let announcement = Box::pin(super::action_event::begin(dispatch_cmd, state)).await;
+            let dispatch = dispatch_cdp_action(action, dispatch_cmd, state, run_flow.take());
+            Box::pin(super::action_event::run(announcement, dispatch)).await
+        }
     };
     if let Some((_, temp_ref)) = located {
         if action != "snapshot" || result.is_err() {
@@ -11999,6 +12004,14 @@ async fn handle_click(
                 has_proxy_creds,
                 Some(&href),
             )?;
+            super::action_event::emit_object(
+                &mgr.client,
+                &session_id,
+                &effective_session_id,
+                &object_id,
+                &state.iframe_sessions,
+            )
+            .await;
             // `click --new-tab` creates the same kind of daemon-owned tab as
             // `tab new`, so it must use the same pre-navigation setup path.
             let defer_url = defer_url_until_controls || session_setup_pending(state).await;
@@ -12049,6 +12062,14 @@ async fn handle_click(
             &state.iframe_sessions,
         )
         .await?;
+        super::action_event::emit_point(
+            &mgr.client,
+            &session_id,
+            &target_session_id,
+            &state.iframe_sessions,
+            (x, y),
+        )
+        .await;
         let options = PointerMoveOptions {
             duration_ms: if options.mode == "smooth" { 200 } else { 0 },
             steps: None,
@@ -12425,6 +12446,7 @@ async fn handle_select(cmd: &Value, state: &mut DaemonState) -> Result<Value, St
         &state.iframe_sessions,
     )
     .await?;
+    forms::FormControl::announce(&mut control).await;
     let outcome = forms::select(&mut control, &values, by).await;
     select_response(state, values, outcome)
 }
@@ -16729,7 +16751,7 @@ pub(crate) const FIND_ACTIONS: &[&str] = &["click", "fill", "check", "hover", "t
 
 /// The daemon commands that dispatch a `find` subaction through
 /// `execute_subaction` after resolving their locator.
-const FIND_SUBACTION_COMMANDS: &[&str] = &[
+pub(super) const FIND_SUBACTION_COMMANDS: &[&str] = &[
     "getbyrole",
     "getbytext",
     "getbylabel",
@@ -17846,6 +17868,14 @@ async fn handle_drag(cmd: &Value, state: &mut DaemonState) -> Result<Value, Stri
         &state.iframe_sessions,
     )
     .await?;
+    super::action_event::emit_point(
+        &mgr.client,
+        &session_id,
+        &source_session_id,
+        &state.iframe_sessions,
+        (sx, sy),
+    )
+    .await;
     move_mouse_interpolated(
         &mgr.client,
         &source_session_id,
@@ -17878,6 +17908,14 @@ async fn handle_drag(cmd: &Value, state: &mut DaemonState) -> Result<Value, Stri
     state.mouse_state.x = sx + source_offset.0;
     state.mouse_state.y = sy + source_offset.1;
     state.mouse_state.buttons = 1;
+    super::action_event::emit_point(
+        &mgr.client,
+        &session_id,
+        &target_session_id,
+        &state.iframe_sessions,
+        (tx, ty),
+    )
+    .await;
     move_mouse_interpolated(
         &mgr.client,
         &target_session_id,

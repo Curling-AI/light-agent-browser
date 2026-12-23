@@ -1517,10 +1517,10 @@ async fn e2e_lightpanda_auto_launch_can_open_page() {
 }
 
 /// Turns human mode off when a test ends, even when it fails.
-struct HumanModeGuard;
+pub(super) struct HumanModeGuard;
 
 impl HumanModeGuard {
-    fn on() -> Self {
+    pub(super) fn on() -> Self {
         super::human::set_enabled(true);
         HumanModeGuard
     }
