@@ -1,6 +1,9 @@
+packages:
+  - "."
 minimumReleaseAge: 4320
 allowBuilds:
   esbuild: false
+  msw: false
   sharp: false
 overrides:
   minimatch: 11.0.10

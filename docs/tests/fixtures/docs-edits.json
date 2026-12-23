@@ -698,6 +698,14 @@
       {
         "from": "stream disable tears the server down and removes the session's .stream metadata file.",
         "to": "stream disable tears the server down and removes the session's .stream and .stream-token files."
+      },
+      {
+        "from": "Status, console, and tab messages flow",
+        "to": "Status, tab, URL, console, and action messages flow"
+      },
+      {
+        "from": "while status, tabs, url, and console keep flowing",
+        "to": "while status, tabs, url, console, and action messages keep flowing"
       }
     ],
     "/webgpu": [

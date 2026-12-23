@@ -56,6 +56,10 @@ pub(crate) mod scroll_align;
 mod scroll_align_e2e_tests;
 // Fork: off-the-record pages for Chrome on a fresh profile.
 pub mod private_context;
+// Fork: the stream's `action` message.
+pub(crate) mod action_event;
+#[cfg(test)]
+mod action_event_tests;
 // Fork: human-like input (--human-mode).
 pub mod human;
 // Fork: commands that finish before the CLI stops waiting.

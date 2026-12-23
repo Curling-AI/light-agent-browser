@@ -755,7 +755,9 @@ async fn selector_is_sealed(state: &DaemonState, selector: &str) -> bool {
 pub(crate) async fn gate(cmd: &Value, id: &str, state: &mut DaemonState) -> Option<Value> {
     let action = cmd.get("action").and_then(Value::as_str).unwrap_or("");
     if action == "fill" && cmd.get("sealed").and_then(Value::as_bool) == Some(true) {
-        return Some(Box::pin(sealed_fill(cmd, id, state)).await);
+        let announcement = super::action_event::begin(cmd, state).await;
+        let fill = sealed_fill(cmd, id, state);
+        return Some(Box::pin(super::action_event::run(announcement, fill)).await);
     }
     if action == FIELD_ORIGIN_ACTION {
         return Some(Box::pin(field_origin(cmd, id, state)).await);

@@ -110,6 +110,14 @@ async fn click_element(
     // other session belongs to a background tab and must not abort this click.
     let offset =
         session_viewport_offset(client, session_id, &effective_session_id, iframe_sessions).await?;
+    super::action_event::emit_point(
+        client,
+        session_id,
+        &effective_session_id,
+        iframe_sessions,
+        (x, y),
+    )
+    .await;
     let mut result = dispatch_click(
         client,
         &effective_session_id,
@@ -143,6 +151,14 @@ pub async fn hover(
     .await?;
     let offset =
         session_viewport_offset(client, session_id, &effective_session_id, iframe_sessions).await?;
+    super::action_event::emit_point(
+        client,
+        session_id,
+        &effective_session_id,
+        iframe_sessions,
+        (x, y),
+    )
+    .await;
     client
         .send_command_typed::<_, Value>(
             "Input.dispatchMouseEvent",
@@ -240,6 +256,17 @@ impl<'a> CdpControl<'a> {
         }
         Ok(result)
     }
+
+    async fn announce_press(&self, point: (f64, f64)) {
+        super::action_event::emit_point(
+            self.client,
+            self.page_session,
+            &self.session,
+            self.iframe_sessions,
+            point,
+        )
+        .await;
+    }
 }
 
 /// Sorts a CDP failure: a document or element that is gone is not a failure
@@ -334,6 +361,7 @@ impl FormControl for CdpControl<'_> {
         )
         .await
         .map_err(cdp_error)?;
+        self.announce_press((x, y)).await;
         dispatch_click(
             self.client,
             &self.session,
@@ -345,6 +373,17 @@ impl FormControl for CdpControl<'_> {
         .await
         .map_err(cdp_error)?;
         Ok((x + offset.0, y + offset.1))
+    }
+
+    async fn announce(&mut self) {
+        super::action_event::emit_object(
+            self.client,
+            self.page_session,
+            &self.session,
+            &self.object_id,
+            self.iframe_sessions,
+        )
+        .await;
     }
 
     fn pressed_through_label(&self) -> bool {
@@ -381,6 +420,7 @@ impl FormControl for CdpControl<'_> {
         )
         .await
         .map_err(cdp_error)?;
+        self.announce_press((point.x, point.y)).await;
         dispatch_click(
             self.client,
             &self.session,
@@ -1270,6 +1310,14 @@ pub async fn tap_touch(
         false,
     )
     .await?;
+    super::action_event::emit_point(
+        client,
+        session_id,
+        &effective_session_id,
+        iframe_sessions,
+        (x, y),
+    )
+    .await;
 
     client
         .send_command(

@@ -693,6 +693,24 @@ impl StreamServer {
         let _ = self.frame_tx.send(msg.to_string());
     }
 
+    /// Fork: broadcast that the agent is about to act on the page, and where.
+    /// Takes nothing a command may carry as text (action_event.rs).
+    pub(crate) fn broadcast_action(
+        &self,
+        kind: &'static str,
+        rect: Option<&crate::native::screenshot::Rect>,
+    ) {
+        // A frame of another origin can fake the size its box is scaled by.
+        let rect = rect.filter(|r| [r.x, r.y, r.width, r.height].iter().all(|n| n.is_finite()));
+        let msg = json!({
+            "type": "action",
+            "kind": kind,
+            "box": rect.map(|r| json!({ "x": r.x, "y": r.y, "width": r.width, "height": r.height })),
+            "timestamp": timestamp_ms(),
+        });
+        let _ = self.frame_tx.send(msg.to_string());
+    }
+
     /// Broadcast a console event from the browser.
     pub fn broadcast_console(&self, level: &str, text: &str, args: &[Value]) {
         let mut msg = json!({

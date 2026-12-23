@@ -826,7 +826,7 @@ pub struct DaemonState {
     preloaded_flow: Option<Box<super::flow::Flow>>,
     pub har_recording: bool,
     pub har_entries: Vec<HarEntry>,
-    /// Commands and request tags captured by `flow start`.
+    /// Commands and request tags captured while `--capture flow` is on.
     pub flow: super::flow::FlowRecorder,
     /// Registrable domain whose saved flows were last announced.
     pub flow_hinted: Option<String>,
@@ -991,6 +991,8 @@ pub struct DaemonState {
     /// The WebDriver capabilities the running session was opened with, keyed
     /// by the endpoint or provider and effective `Host` header they were opened on.
     active_capabilities: Option<(Connection, Option<String>, Value)>,
+    pub(crate) scroll_settle_cache: super::scroll_settle::ScrollSettleCache,
+    pub(crate) last_input_settled_frame: AtomicBool,
 }
 
 fn default_idle_shutdown_is_blocked(
@@ -1452,6 +1454,8 @@ impl DaemonState {
             pin_tab,
             last_persisted_binding: None,
             active_capabilities: None,
+            scroll_settle_cache: super::scroll_settle::ScrollSettleCache::default(),
+            last_input_settled_frame: AtomicBool::new(false),
             settings,
             store,
         }
@@ -3711,6 +3715,31 @@ impl DaemonState {
                                 }
                             }
                         }
+                        "Network.responseReceivedExtraInfo"
+                            if self.har_recording && self.flow.active() =>
+                        {
+                            if let Some(request_id) =
+                                event.params.get("requestId").and_then(|v| v.as_str())
+                            {
+                                let retained = self
+                                    .har_entries
+                                    .iter()
+                                    .rev()
+                                    .any(|e| e.request_id == request_id);
+                                let has_set_cookie = retained
+                                    && event
+                                        .params
+                                        .get("headers")
+                                        .and_then(|v| v.as_object())
+                                        .is_some_and(|map| {
+                                            map.keys().any(|k| k.eq_ignore_ascii_case("set-cookie"))
+                                        });
+                                if has_set_cookie {
+                                    self.flow
+                                        .note_set_cookie(request_id, network::HAR_MAX_ENTRIES);
+                                }
+                            }
+                        }
                         "Network.dataReceived" if self.har_recording => {
                             if let Some(id) = event.params.get("requestId").and_then(|v| v.as_str())
                             {
@@ -5282,6 +5311,9 @@ async fn execute_command_inner(
 ) -> Value {
     state.error_data = None;
     state.pending_action_warning = None;
+    state
+        .last_input_settled_frame
+        .store(false, Ordering::Relaxed);
     let action = cmd.get("action").and_then(|v| v.as_str()).unwrap_or("");
     let id = cmd
         .get("id")
@@ -5390,6 +5422,13 @@ async fn execute_command_inner(
         Err(e) => return error_response(&id, &e.to_string()),
     };
     let (mut patch, restore_patch) = wire_patch.split_restore_unit();
+    // `confirm` and `deny` resolve an existing parked command; repeating
+    // `--capture flow` on them must neither start capture on its own nor
+    // overwrite `pending_confirmation` with `confirm`/`deny`. The parked
+    // command keeps its own `capture` setting when `confirm` replays it.
+    if matches!(action, "confirm" | "deny") {
+        patch.remove(Key::Capture);
+    }
     let mut settings_outcome = if action == "close" {
         SettingsOutcome::default()
     } else {
@@ -5458,7 +5497,7 @@ async fn execute_command_inner(
                         .browser
                         .as_mut()
                         .expect("CDP protocol requires a browser");
-                    mgr.has_process_exited() || !mgr.is_connection_alive().await
+                    mgr.has_process_exited() || !mgr.is_connection_ready().await
                 }
                 Some(Protocol::WebDriver) => {
                     let dead = state
@@ -5519,6 +5558,20 @@ async fn execute_command_inner(
         effective_settings,
         target_protocol,
     );
+    // Enabling flow capture starts a HAR recording, so the network policy and
+    // confirmation gates cover it before any settings or the command run —
+    // including when a launch inherits capture staged by an earlier
+    // browserless command under a now-stricter policy.
+    let will_start_staged_capture = (action == "launch" || (!skip_launch && needs_launch))
+        && effective_settings.captures_flow();
+    let enabling_capture = !state.flow.active()
+        && (settings_patch
+            .as_ref()
+            .is_some_and(patch_enables_flow_capture)
+            || will_start_staged_capture);
+    if enabling_capture && !policy_actions.iter().any(|action| action == "har_start") {
+        policy_actions.push("har_start".to_string());
+    }
     if action == "launch" || (!skip_launch && needs_launch) {
         if let Some(("provider", value)) = settings_launch_target(effective_settings) {
             if let Some(provider) = value.as_str() {
@@ -5583,32 +5636,36 @@ async fn execute_command_inner(
         }
     }
 
-    // Check AGENT_BROWSER_CONFIRM_ACTIONS (category-based, independent of policy file)
-    if action != "confirm" && action != "deny" {
-        if let Some(ref ca) = state.confirm_actions {
-            for policy_action in &policy_actions {
-                if state.confirmed_policy_actions.contains(policy_action) {
-                    continue;
-                }
-                if ca.requires_confirmation(policy_action) {
-                    state.pending_confirmation = Some(PendingConfirmation {
-                        action: policy_action.to_string(),
-                        cmd: parked_confirmation_cmd(cmd),
-                        approved_actions: state.confirmed_policy_actions.iter().cloned().collect(),
-                        flow: run_flow.clone(),
-                    });
-                    let mut resp = json!({
-                        "id": id,
-                        "success": true,
-                        "data": {
-                            "confirmation_required": true,
-                            "confirmation_id": id,
-                            "action": policy_action,
-                        },
-                    });
-                    attach_settings_outcome(&mut resp, &settings_outcome);
-                    return resp;
-                }
+    // Check AGENT_BROWSER_CONFIRM_ACTIONS (category-based, independent of
+    // policy file). A `confirm`/`deny` command never asks for confirmation
+    // for itself, but a side effect it carries, such as the HAR recording that
+    // capture turns on, still goes through the categories.
+    if let Some(ref ca) = state.confirm_actions {
+        for policy_action in &policy_actions {
+            if (action == "confirm" || action == "deny") && policy_action == action {
+                continue;
+            }
+            if state.confirmed_policy_actions.contains(policy_action) {
+                continue;
+            }
+            if ca.requires_confirmation(policy_action) {
+                state.pending_confirmation = Some(PendingConfirmation {
+                    action: policy_action.to_string(),
+                    cmd: parked_confirmation_cmd(cmd),
+                    approved_actions: state.confirmed_policy_actions.iter().cloned().collect(),
+                    flow: run_flow.clone(),
+                });
+                let mut resp = json!({
+                    "id": id,
+                    "success": true,
+                    "data": {
+                        "confirmation_required": true,
+                        "confirmation_id": id,
+                        "action": policy_action,
+                    },
+                });
+                attach_settings_outcome(&mut resp, &settings_outcome);
+                return resp;
             }
         }
     }
@@ -5628,6 +5685,31 @@ async fn execute_command_inner(
             attach_settings_outcome(&mut resp, &settings_outcome);
             return resp;
         }
+    }
+
+    // Enabling capture starts a HAR recording. A user's recording owns the
+    // recorder, so refuse before the restore unit or a relaunch closes the
+    // running browser: nothing may be torn down for a capture that cannot start.
+    if !state.flow.active()
+        && state.har_recording
+        && settings_patch
+            .as_ref()
+            .is_some_and(patch_enables_flow_capture)
+    {
+        let mut resp = error_response(&id, HAR_IN_USE_ERROR);
+        attach_settings_outcome(&mut resp, &settings_outcome);
+        return resp;
+    }
+
+    if cmd.get("locator").is_some_and(|v| !v.is_null())
+        && !super::flow::LOCATOR_ACTIONS.contains(&action)
+    {
+        let mut resp = error_response(
+            &id,
+            &format!("`{action}` does not accept a semantic locator"),
+        );
+        attach_settings_outcome(&mut resp, &settings_outcome);
+        return resp;
     }
 
     let must_prepare = launches
@@ -5729,6 +5811,7 @@ async fn execute_command_inner(
                     SettingsPass::Launch,
                     resolved_engine,
                     AttachGate::Enforce,
+                    true,
                 ))
                 .await
                 {
@@ -5764,7 +5847,7 @@ async fn execute_command_inner(
             ))
             .await;
             let launched = match launched {
-                Ok(_) => Box::pin(start_flow_capture(state)).await,
+                Ok(_) => Box::pin(reconcile_flow_capture(state)).await,
                 Err(e) => Err(e),
             };
             if let Err(e) = launched {
@@ -5820,6 +5903,14 @@ async fn execute_command_inner(
         mgr.thaw_active_tab(unpinned).await;
     }
 
+    // A command that turns capture on runs its own step: the recorder began
+    // nothing at the top, so begin it now, before the command dispatches, and
+    // the command that enabled capture is recorded and its typed secrets are
+    // tracked rather than lost.
+    if state.flow.active() && state.flow.begun().is_none() {
+        begin_flow_step(action, cmd, state).await;
+    }
+
     let firefox_routed = state.protocol() == Some(Protocol::Bidi)
         && !matches!(action, "launch" | "confirm" | "poppy_join")
         && (!skip_launch || bidi::actions::handles(action));
@@ -5844,14 +5935,6 @@ async fn execute_command_inner(
 
     let mut located: Option<(Value, String)> = None;
     if cmd.get("locator").is_some_and(|v| !v.is_null()) {
-        if !super::flow::LOCATOR_ACTIONS.contains(&action) {
-            let mut resp = error_response(
-                &id,
-                &format!("`{action}` does not accept a semantic locator"),
-            );
-            attach_settings_outcome(&mut resp, &settings_outcome);
-            return resp;
-        }
         match resolve_command_locator(cmd, state).await {
             Ok(Some((selector, temp_ref))) => {
                 let mut owned = cmd.clone();
@@ -5909,6 +5992,7 @@ async fn execute_command_inner(
                     SettingsPass::Launch,
                     resolved_engine,
                     AttachGate::Enforce,
+                    needs_launch,
                 ))
                 .await
                 .map(|outcome| settings_outcome.absorb(outcome)),
@@ -5948,7 +6032,12 @@ async fn execute_command_inner(
                 .await),
             }
         }
-        _ => dispatch_cdp_action(action, dispatch_cmd, state, run_flow.take()).await,
+        _ => {
+            // Fork: tells the stream's viewers what comes next (action_event.rs).
+            let announcement = Box::pin(super::action_event::begin(dispatch_cmd, state)).await;
+            let dispatch = dispatch_cdp_action(action, dispatch_cmd, state, run_flow.take());
+            Box::pin(super::action_event::run(announcement, dispatch)).await
+        }
     };
     if let Some((_, temp_ref)) = located {
         if action != "snapshot" || result.is_err() {
@@ -8746,20 +8835,25 @@ async fn handle_launch_with_deadline_prepared(
         } else if AttachedTarget::named_by(cmd).is_some() {
             state.attached_target = None;
         }
-        Box::pin(start_flow_capture(state)).await?;
+        Box::pin(reconcile_flow_capture(state)).await?;
     }
     result
 }
 
-/// Starts flow capture on a freshly launched browser when the session's
-/// `capture` setting asks for it. A session that already captures keeps its
-/// steps.
-async fn start_flow_capture(state: &mut DaemonState) -> Result<(), String> {
-    if !state.settings.captures_flow() || state.flow.active() {
+/// Starts flow capture in the browser the session drives when `wanted` asks
+/// for it. This runs on a browser that is already alive (after a launch, after
+/// an attach, and when a command enables capture in place), so a non-CDP
+/// session or a running HAR recording is refused before any capture state
+/// changes.
+async fn start_flow_capture_if(state: &mut DaemonState, wanted: bool) -> Result<(), String> {
+    if !wanted || state.flow.active() {
         return Ok(());
     }
     if state.protocol() != Some(Protocol::Cdp) {
         return Err(FLOW_CAPTURE_PROTOCOL_ERROR.to_string());
+    }
+    if state.har_recording {
+        return Err(HAR_IN_USE_ERROR.to_string());
     }
     Box::pin(handle_har_start(&json!({}), state)).await?;
     let page_url = match state.browser.as_ref() {
@@ -8768,6 +8862,39 @@ async fn start_flow_capture(state: &mut DaemonState) -> Result<(), String> {
     };
     state.flow.begin_capture(page_url);
     Ok(())
+}
+
+/// Why flow capture cannot take over the recorder: a HAR recording the user
+/// started owns it, and starting capture would discard those entries.
+const HAR_IN_USE_ERROR: &str =
+    "har_in_use: stop the HAR recording first (`network har stop`), then enable `--capture flow`";
+
+/// Brings flow capture in line with the session settings after a browser
+/// launch or attach: starts capture when the settings ask for it, and stops a
+/// recording the settings no longer ask for once the replacement succeeded.
+async fn reconcile_flow_capture(state: &mut DaemonState) -> Result<(), String> {
+    if state.settings.captures_flow() {
+        return start_flow_capture_if(state, true).await;
+    }
+    if state.flow.active() {
+        let unsaved = stop_flow_capture(state);
+        if unsaved > 0 {
+            state.push_action_warning(&format!(
+                "flow capture stopped with {unsaved} unsaved step(s)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Stops the capture this session owns, discarding its HAR recording, and
+/// reports the steps no save covers.
+fn stop_flow_capture(state: &mut DaemonState) -> usize {
+    state.har_recording = false;
+    state.har_entries.clear();
+    state.har_progress.clear();
+    state.har_body_total_bytes = 0;
+    state.flow.end_capture()
 }
 
 /// Why a non-CDP backend cannot record a flow.
@@ -8830,6 +8957,14 @@ fn check_capture_setting(patch: &Patch) -> Result<(), String> {
         super::flow::parse_capture(&modes)?;
     }
     Ok(())
+}
+
+/// Whether `patch` turns flow capture on, which starts a HAR recording.
+fn patch_enables_flow_capture(patch: &Patch) -> bool {
+    patch
+        .value(Key::Capture)
+        .and_then(Value::as_array)
+        .is_some_and(|modes| modes.iter().any(|mode| mode.as_str() == Some("flow")))
 }
 
 /// Rejects an allowlist that lists no domain, before it is stored or applied.
@@ -10037,7 +10172,8 @@ async fn apply_restore_unit(
     let before = state.settings.clone();
     let attached = state.attached_target.clone();
     let outcome =
-        apply_settings_patch_with_engine(state, unit, SettingsPass::Launch, None, gate).await?;
+        apply_settings_patch_with_engine(state, unit, SettingsPass::Launch, None, gate, false)
+            .await?;
     Ok(RestoreUnitApplied {
         before,
         attached,
@@ -10198,7 +10334,7 @@ async fn apply_settings_patch(
     patch: &Patch,
     pass: SettingsPass,
 ) -> Result<SettingsOutcome, String> {
-    apply_settings_patch_with_engine(state, patch, pass, None, AttachGate::Enforce).await
+    apply_settings_patch_with_engine(state, patch, pass, None, AttachGate::Enforce, false).await
 }
 
 async fn apply_settings_patch_with_engine(
@@ -10207,6 +10343,7 @@ async fn apply_settings_patch_with_engine(
     pass: SettingsPass,
     engine: Option<crate::session_settings::Engine>,
     gate: AttachGate<'_>,
+    needs_launch: bool,
 ) -> Result<SettingsOutcome, String> {
     let launches = pass == SettingsPass::Launch;
     check_allowed_domains_setting(patch)?;
@@ -10288,9 +10425,15 @@ async fn apply_settings_patch_with_engine(
         || state
             .browser
             .as_mut()
-            .is_some_and(|mgr| !mgr.has_process_exited())
-        || state.webdriver.is_some();
-    let will_launch = launches && (plan.relaunch || !browser_is_live);
+            .is_some_and(|mgr| !mgr.has_process_exited() && mgr.client.is_transport_open())
+        || state
+            .webdriver
+            .as_mut()
+            .is_some_and(|webdriver| !webdriver.has_exited());
+    // `needs_launch` is the dispatcher's decision, which also counts a closed
+    // CDP socket as needing a reconnect. Capture must not be stopped before
+    // that reconnect succeeds.
+    let will_launch = launches && (plan.relaunch || !browser_is_live || needs_launch);
     let connection = plan.next.connection();
     let switch_to_local =
         launches && patch.clears_connection_targets() && matches!(connection, Connection::Local);
@@ -10520,6 +10663,35 @@ async fn apply_settings_patch_with_engine(
         // the browser it attached to. The transition below closes it; a launch
         // that then fails puts the record back.
         cleared_attach = clear_attach_for_local_switch(state);
+    }
+    // Capture changes take effect once every gate has passed and before
+    // `state.settings` is stored, so a refusal leaves the session as it was.
+    let capture_change = plan.changes.iter().any(|change| change.key == Key::Capture);
+    let capture_on = capture_change && next.captures_flow();
+    // Enabling capture starts a HAR recording. A user's recording owns the
+    // recorder until they stop it, which must refuse before a relaunch closes
+    // the browser as well as before an in-place start.
+    if capture_on && !state.flow.active() && state.har_recording {
+        return Err(HAR_IN_USE_ERROR.to_string());
+    }
+    if !will_launch && capture_on && had_browser {
+        // A browser the session already drives takes it in place: no relaunch,
+        // no reconnect, and a failure leaves the setting unstored. A
+        // browserless command on a fresh daemon (such as `flow list`) only
+        // stores the setting so the next launch starts capture.
+        start_flow_capture_if(state, true).await?;
+    }
+    if capture_change && !next.captures_flow() && state.flow.active() && !will_launch {
+        // Turning capture off in place ends the recording it started, and
+        // recorded steps are never dropped silently. On a relaunch the launch
+        // that follows can still fail and roll the setting back, so the
+        // recorder keeps its steps until that launch succeeds.
+        let unsaved = stop_flow_capture(state);
+        if unsaved > 0 {
+            state.push_action_warning(&format!(
+                "flow capture stopped with {unsaved} unsaved step(s)"
+            ));
+        }
     }
     state.settings = next;
     let mut outcome = SettingsOutcome {
@@ -11832,6 +12004,14 @@ async fn handle_click(
                 has_proxy_creds,
                 Some(&href),
             )?;
+            super::action_event::emit_object(
+                &mgr.client,
+                &session_id,
+                &effective_session_id,
+                &object_id,
+                &state.iframe_sessions,
+            )
+            .await;
             // `click --new-tab` creates the same kind of daemon-owned tab as
             // `tab new`, so it must use the same pre-navigation setup path.
             let defer_url = defer_url_until_controls || session_setup_pending(state).await;
@@ -11882,6 +12062,14 @@ async fn handle_click(
             &state.iframe_sessions,
         )
         .await?;
+        super::action_event::emit_point(
+            &mgr.client,
+            &session_id,
+            &target_session_id,
+            &state.iframe_sessions,
+            (x, y),
+        )
+        .await;
         let options = PointerMoveOptions {
             duration_ms: if options.mode == "smooth" { 200 } else { 0 },
             steps: None,
@@ -12038,8 +12226,12 @@ async fn handle_press(cmd: &Value, state: &mut DaemonState) -> Result<Value, Str
     // The next frame's work belongs to this press; a page that blocks on one
     // must not hold the command open. A dialog in another tab does not block
     // this one, so its settle still runs.
-    if !state.has_pending_dialog_for_session(&session_id) {
-        settle_after_input(&client, &session_id, auto_dialog, &mut events).await;
+    if !state.has_pending_dialog_for_session(&session_id)
+        && settle_after_input(&client, &session_id, auto_dialog, &mut events).await
+    {
+        state
+            .last_input_settled_frame
+            .store(true, Ordering::Relaxed);
     }
     Ok(json!({ "pressed": key }))
 }
@@ -12104,7 +12296,7 @@ async fn settle_after_input(
     session_id: &str,
     auto_dialog: bool,
     events: &mut broadcast::Receiver<CdpEvent>,
-) {
+) -> bool {
     use tokio::sync::broadcast::error::{RecvError, TryRecvError};
     const SETTLE_JS: &str =
         "new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))";
@@ -12115,13 +12307,13 @@ async fn settle_after_input(
         match events.try_recv() {
             Ok(event) if event.method == "Page.javascriptDialogOpening" => {
                 if interaction::owned_dialog_needs_agent(&event, session_id, auto_dialog) {
-                    return;
+                    return false;
                 }
             }
             Ok(_) => {}
             Err(TryRecvError::Lagged(_)) => {}
             Err(TryRecvError::Empty) => break,
-            Err(TryRecvError::Closed) => return,
+            Err(TryRecvError::Closed) => return false,
         }
     }
 
@@ -12139,17 +12331,17 @@ async fn settle_after_input(
     tokio::pin!(deadline);
     loop {
         tokio::select! {
-            _ = &mut eval => return,
-            _ = &mut deadline => return,
+            res = &mut eval => return res.is_ok_and(|value| value.get("exceptionDetails").is_none()),
+            _ = &mut deadline => return false,
             event = events.recv() => match event {
                 Ok(event) if event.method == "Page.javascriptDialogOpening" => {
                     if interaction::owned_dialog_needs_agent(&event, session_id, auto_dialog) {
-                        return;
+                        return false;
                     }
                 }
                 Ok(_) => {}
                 Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return,
+                Err(RecvError::Closed) => return false,
             },
         }
     }
@@ -12254,6 +12446,7 @@ async fn handle_select(cmd: &Value, state: &mut DaemonState) -> Result<Value, St
         &state.iframe_sessions,
     )
     .await?;
+    forms::FormControl::announce(&mut control).await;
     let outcome = forms::select(&mut control, &values, by).await;
     select_response(state, values, outcome)
 }
@@ -13878,8 +14071,13 @@ async fn handle_keyboard(cmd: &Value, state: &DaemonState) -> Result<Value, Stri
             let mut events = mgr.client.subscribe();
             interaction::type_text_into_active_context(&mgr.client, &session_id, text, None)
                 .await?;
-            if !state.has_pending_dialog_for_session(&session_id) {
-                settle_after_input(&mgr.client, &session_id, state.auto_dialog, &mut events).await;
+            if !state.has_pending_dialog_for_session(&session_id)
+                && settle_after_input(&mgr.client, &session_id, state.auto_dialog, &mut events)
+                    .await
+            {
+                state
+                    .last_input_settled_frame
+                    .store(true, Ordering::Relaxed);
             }
             return Ok(json!({ "typed": text }));
         }
@@ -13896,8 +14094,13 @@ async fn handle_keyboard(cmd: &Value, state: &DaemonState) -> Result<Value, Stri
                     Some(&session_id),
                 )
                 .await?;
-            if !state.has_pending_dialog_for_session(&session_id) {
-                settle_after_input(&mgr.client, &session_id, state.auto_dialog, &mut events).await;
+            if !state.has_pending_dialog_for_session(&session_id)
+                && settle_after_input(&mgr.client, &session_id, state.auto_dialog, &mut events)
+                    .await
+            {
+                state
+                    .last_input_settled_frame
+                    .store(true, Ordering::Relaxed);
             }
             return Ok(json!({ "inserted": true }));
         }
@@ -15261,15 +15464,8 @@ async fn handle_react_suspense(cmd: &Value, state: &DaemonState) -> Result<Value
         // When only-dynamic is set, filter the JSON payload too so callers
         // get consistent output regardless of format choice.
         if only_dynamic {
-            let filtered: Vec<&react::Boundary> = boundaries
-                .iter()
-                .filter(|b| {
-                    b.parent_id != 0
-                        && (b.is_suspended
-                            || !b.suspended_by.is_empty()
-                            || b.unknown_suspenders.is_some())
-                })
-                .collect();
+            let filtered: Vec<&react::Boundary> =
+                boundaries.iter().filter(|b| b.is_dynamic_hole()).collect();
             Ok(json!({ "boundaries": filtered }))
         } else {
             Ok(json!({ "boundaries": boundaries_json }))
@@ -16548,7 +16744,7 @@ pub(crate) const FIND_ACTIONS: &[&str] = &["click", "fill", "check", "hover", "t
 
 /// The daemon commands that dispatch a `find` subaction through
 /// `execute_subaction` after resolving their locator.
-const FIND_SUBACTION_COMMANDS: &[&str] = &[
+pub(super) const FIND_SUBACTION_COMMANDS: &[&str] = &[
     "getbyrole",
     "getbytext",
     "getbylabel",
@@ -17665,6 +17861,14 @@ async fn handle_drag(cmd: &Value, state: &mut DaemonState) -> Result<Value, Stri
         &state.iframe_sessions,
     )
     .await?;
+    super::action_event::emit_point(
+        &mgr.client,
+        &session_id,
+        &source_session_id,
+        &state.iframe_sessions,
+        (sx, sy),
+    )
+    .await;
     move_mouse_interpolated(
         &mgr.client,
         &source_session_id,
@@ -17697,6 +17901,14 @@ async fn handle_drag(cmd: &Value, state: &mut DaemonState) -> Result<Value, Stri
     state.mouse_state.x = sx + source_offset.0;
     state.mouse_state.y = sy + source_offset.1;
     state.mouse_state.buttons = 1;
+    super::action_event::emit_point(
+        &mgr.client,
+        &session_id,
+        &target_session_id,
+        &state.iframe_sessions,
+        (tx, ty),
+    )
+    .await;
     move_mouse_interpolated(
         &mgr.client,
         &target_session_id,
@@ -18248,7 +18460,12 @@ async fn handle_video_stop(state: &mut DaemonState) -> Result<Value, String> {
 
 /// Begin capturing network traffic for a later HAR export.
 async fn handle_har_start(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
-    if state.flow.active() && state.har_recording {
+    if state.har_recording {
+        // A recording this session owns belongs to flow capture; any other one
+        // is the user's, and starting again would discard its entries.
+        if !state.flow.active() {
+            return Err(HAR_IN_USE_ERROR.to_string());
+        }
         return Err(
             "capture is owned by --capture flow; HAR recording is already running".to_string(),
         );
@@ -18347,7 +18564,7 @@ fn handle_flow_steps(_cmd: &Value, state: &DaemonState) -> Result<Value, String>
 }
 
 const NOT_CAPTURING: &str =
-    "this session is not capturing flows; pass `--capture flow` on the next command and the session relaunches with capture on";
+    "this session is not capturing flows; pass `--capture flow` on a command to start recording in the browser it already drives";
 
 async fn handle_flow_save(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
     if !state.flow.active() {
@@ -18782,6 +18999,8 @@ struct FlowWiring<'a> {
     /// needed bodies the mode would not keep.
     restore_content: Option<HarContentMode>,
     mark: usize,
+    /// This run launched the browser it is sending from.
+    launched: bool,
 }
 
 impl<'a> FlowWiring<'a> {
@@ -18792,6 +19011,7 @@ impl<'a> FlowWiring<'a> {
             started_har: false,
             restore_content: None,
             mark: 0,
+            launched: false,
         }
     }
 }
@@ -18826,7 +19046,12 @@ impl super::flow::Browser for FlowWiring<'_> {
     }
 
     async fn ensure_browser(&mut self) -> Result<(), String> {
-        flow_ensure_browser(self.state).await
+        let was_none = self.state.browser.is_none();
+        flow_ensure_browser(self.state).await?;
+        if was_none && self.state.browser.is_some() {
+            self.launched = true;
+        }
+        Ok(())
     }
 
     async fn begin_capture(&mut self) -> Result<usize, String> {
@@ -18896,6 +19121,36 @@ impl super::flow::Browser for FlowWiring<'_> {
 
     fn protocol(&self) -> Option<Protocol> {
         self.state.protocol()
+    }
+
+    fn session_kind(&self) -> super::flow::SessionKind {
+        if self.state.browser.is_some() {
+            super::flow::SessionKind::Cdp
+        } else if self.state.protocol().is_some() {
+            super::flow::SessionKind::Other
+        } else {
+            super::flow::SessionKind::None
+        }
+    }
+
+    fn launch_identity(&self) -> Option<&'static str> {
+        let settings = &self.state.settings;
+        let options = settings.launch_options();
+        if options.profile.is_some() {
+            Some("profile")
+        } else if options.storage_state.is_some() {
+            Some("state")
+        } else if settings.restore().key.is_some() {
+            Some("restore")
+        } else if settings.connection() != Connection::Local {
+            Some("attach")
+        } else {
+            None
+        }
+    }
+
+    fn launched_by_run(&self) -> bool {
+        self.launched
     }
 }
 
@@ -21728,8 +21983,12 @@ async fn handle_inserttext(cmd: &Value, state: &DaemonState) -> Result<Value, St
             Some(&session_id),
         )
         .await?;
-    if !state.has_pending_dialog_for_session(&session_id) {
-        settle_after_input(&mgr.client, &session_id, state.auto_dialog, &mut events).await;
+    if !state.has_pending_dialog_for_session(&session_id)
+        && settle_after_input(&mgr.client, &session_id, state.auto_dialog, &mut events).await
+    {
+        state
+            .last_input_settled_frame
+            .store(true, Ordering::Relaxed);
     }
     Ok(json!({ "inserted": true }))
 }
@@ -37061,6 +37320,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"browser":{"cd
         assert!(state.browser.is_none(), "the replay never started");
     }
 
+    /// A write the site rejected for its stripped credential is not applied, so
+    /// the run falls to the replay, where the page's own scripts can supply
+    /// what the file does not keep. The write is not sent a second time by any
+    /// tier, and the replay refuses the recorded script command.
     #[tokio::test]
     async fn a_rejected_write_with_stripped_credentials_still_reaches_the_replay() {
         let dir = tempfile::tempdir().unwrap();
@@ -37325,9 +37588,11 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"browser":{"cd
         let guard = crate::test_utils::EnvGuard::new(&["AGENT_BROWSER_FLOWS_DIR"]);
         guard.set("AGENT_BROWSER_FLOWS_DIR", dir.path().to_str().unwrap());
         // The fixture is a write, so a challenge in answer to it may have been applied.
+        // A cold run has no browser session, so a 401 or 403 asks for one
+        // instead of blaming the login.
         let cases: [(&'static str, &str, &str); 4] = [
-            ("HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}", "auth_expired", ""),
-            ("HTTP/1.1 403 Forbidden\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}", "auth_expired", ""),
+            ("HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}", "session_required", ""),
+            ("HTTP/1.1 403 Forbidden\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}", "session_required", ""),
             ("HTTP/1.1 429 Too Many Requests\r\nretry-after: 17\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}", "rate_limited", "17"),
             ("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 41\r\nconnection: close\r\n\r\n<html>cf-chl-bypass captcha challenge</html", "outcome_unknown", ""),
         ];
@@ -37383,10 +37648,110 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"browser":{"cd
         let run = json!({ "id": "r", "action": "flow_run", "name": "items", "params": {} });
         let resp = execute_command(&run, &mut state).await;
         assert_eq!(resp["success"], false, "{resp}");
+        // The denial is about a credential the file does not keep, not about a
+        // login, so it stays soft through every tier that could supply it.
         assert_eq!(resp["code"], "credential_not_sendable", "{resp}");
         let error = resp["error"].as_str().unwrap();
         assert!(error.contains("use the page UI"), "{error}");
         assert!(!error.contains("Sign in again"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_cold_run_that_needs_a_session_leaves_the_flow_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = crate::test_utils::EnvGuard::new(&["AGENT_BROWSER_FLOWS_DIR"]);
+        guard.set("AGENT_BROWSER_FLOWS_DIR", dir.path().to_str().unwrap());
+        let port = serve_fixed(
+            "HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+        );
+        let url = format!("http://127.0.0.1:{}/api/items", port);
+        save_flow_json(json!({
+            "version": 1, "name": "items", "origin": "127.0.0.1",
+            "startUrl": format!("http://127.0.0.1:{}/", port), "allowedHosts": ["127.0.0.1"],
+            "params": [], "output": "s1r1", "itemFields": [], "verifiedAt": "then", "writes": [],
+            "steps": [{ "seq": 1, "requests": [{
+                "id": "s1r1", "method": "GET", "url": url, "headers": {}, "body": null,
+                "expect": { "status": 200, "mime": "application/json",
+                    "signature": super::super::flow::signature(&json!({ "ok": true })),
+                    "bytes": 11, "itemFields": [], "extract": null }
+            }] }]
+        }));
+        let mut state = DaemonState::new();
+        state.policy = None;
+        state.confirm_actions = None;
+        let run = json!({ "id": "r", "action": "flow_run", "name": "items", "params": {} });
+        let resp = execute_command(&run, &mut state).await;
+        assert_eq!(resp["code"], "session_required", "{resp}");
+        assert!(state.browser.is_none(), "{resp}");
+        let path = dir.path().join("127.0.0.1").join("items.json");
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["verifiedAt"],
+            json!("then"),
+            "a stop keeps it: {saved}"
+        );
+        assert_eq!(
+            saved["steps"][0]["requests"][0]["tier"],
+            Value::Null,
+            "a stop learns no tier: {saved}"
+        );
+    }
+
+    /// The wiring marks a browser this run started, so a denial inside it is
+    /// never reported as the user's expired login.
+    #[tokio::test]
+    #[ignore = "launches a real Chrome browser"]
+    async fn ensure_browser_marks_the_browser_this_run_launched() {
+        use super::super::flow::Browser as _;
+        let mut state = DaemonState::new();
+        state.policy = None;
+        state.confirm_actions = None;
+        let allow = super::super::flow::AllowWrite::default();
+        let mut wiring = FlowWiring::new(&mut state, &allow);
+        assert!(!wiring.launched_by_run(), "a cold run launched nothing yet");
+        match wiring.ensure_browser().await {
+            Ok(()) => {
+                assert!(wiring.state.browser.is_some(), "the launch left a browser");
+                assert!(
+                    wiring.launched_by_run(),
+                    "the run marks the browser it launched"
+                );
+                // A second call finds the browser open and leaves the mark.
+                assert!(wiring.ensure_browser().await.is_ok());
+                assert!(wiring.launched_by_run());
+                let _ = close_current_browser(wiring.state).await;
+            }
+            Err(reason) => {
+                // No browser on this machine: nothing started, nothing marked.
+                assert!(wiring.state.browser.is_none(), "{reason}");
+                assert!(!wiring.launched_by_run(), "{reason}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_wiring_names_the_session_and_the_launch_identity_it_would_use() {
+        use super::super::flow::Browser as _;
+        let mut state = DaemonState::new();
+        let allow = super::super::flow::AllowWrite::default();
+        {
+            let wiring = FlowWiring::new(&mut state, &allow);
+            assert_eq!(wiring.session_kind(), super::super::flow::SessionKind::None);
+            assert_eq!(wiring.launch_identity(), None);
+            assert!(!wiring.launched_by_run());
+        }
+        let cases = [
+            (Key::Profile, json!("/tmp/profile"), "profile"),
+            (Key::StorageState, json!("/tmp/state.json"), "state"),
+            (Key::RestoreKey, json!("login"), "restore"),
+            (Key::Cdp, json!("http://127.0.0.1:9222"), "attach"),
+        ];
+        for (key, value, name) in cases {
+            let mut state = DaemonState::new();
+            state.settings.set(key, value);
+            let wiring = FlowWiring::new(&mut state, &allow);
+            assert_eq!(wiring.launch_identity(), Some(name), "{key:?}");
+        }
     }
 
     #[tokio::test]
@@ -37470,7 +37835,7 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"browser":{"cd
     }
 
     #[tokio::test]
-    async fn capture_is_a_launch_setting_that_only_relaunches_when_it_changes() {
+    async fn capture_applies_in_place_and_only_launches_when_nothing_runs() {
         let flow = Patch::from_entries([(Key::Capture, Requested::Set(json!(["flow"])))]);
         assert!(check_capture_setting(&flow).is_ok());
         let bad = Patch::from_entries([(Key::Capture, Requested::Set(json!(["har"])))]);
@@ -37491,13 +37856,590 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"browser":{"cd
 
         let plain = Running::defaults();
         assert!(!plain.captures_flow());
-        // Opening without capture, then asking for it, is a visible relaunch.
+        // Enabling capture on a running browser is an in-place change that
+        // waits for the policy gates, so no relaunch is planned.
         let plan = plain.plan(&flow);
-        assert!(plan.relaunch);
+        assert!(
+            !plan.relaunch,
+            "capture must not relaunch a running browser"
+        );
         assert!(plan.next.captures_flow());
+        assert!(plan.live_only(&plain).changes.is_empty());
         // Later commands that repeat it or omit it leave the browser alone.
         assert!(plan.next.plan(&flow).is_empty());
         assert!(plan.next.plan(&Patch::default()).is_empty());
+    }
+
+    /// A session id of this state's own. `DaemonState::new` reads
+    /// `AGENT_BROWSER_SESSION` from the process, and a test holding the env lock
+    /// can have pointed it at a session that has an attach record, which would
+    /// refuse this state's launch with `attach_required`. A mock state keeps a
+    /// session no other test writes files for.
+    fn mock_session_id() -> String {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        format!(
+            "mock-cdp-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )
+    }
+
+    /// A session that already drives a CDP browser over a mock transport.
+    async fn running_cdp_state() -> DaemonState {
+        let (client, _calls) = mock_cdp(|_| Ok(json!({}))).await;
+        let mut browser = BrowserManager::for_test(client, "ws://test".to_string());
+        browser.add_page(super::super::browser::PageInfo {
+            tab_id: 1,
+            label: None,
+            target_id: "page".to_string(),
+            session_id: "session".to_string(),
+            url: "https://example.com/".to_string(),
+            title: String::new(),
+            target_type: "page".to_string(),
+        });
+        let mut state = DaemonState::new();
+        state.session_id = mock_session_id();
+        state.event_rx = Some(browser.client.subscribe());
+        state.browser = Some(browser);
+        state.settings = Running::defaults();
+        state
+    }
+
+    /// A session whose CDP socket is closed while the browser still looks
+    /// alive, so the dispatcher reports that a reconnect is needed.
+    async fn stale_cdp_state() -> DaemonState {
+        let (client, _calls) = mock_cdp(|_| Ok(json!({}))).await;
+        client.close().await;
+        assert!(!client.is_transport_open(), "the socket must be closed");
+        let mut browser = BrowserManager::for_test(client, "ws://test".to_string());
+        browser.add_page(super::super::browser::PageInfo {
+            tab_id: 1,
+            label: None,
+            target_id: "page".to_string(),
+            session_id: "session".to_string(),
+            url: "https://example.com/".to_string(),
+            title: String::new(),
+            target_type: "page".to_string(),
+        });
+        let mut state = DaemonState::new();
+        state.session_id = mock_session_id();
+        state.event_rx = Some(browser.client.subscribe());
+        state.browser = Some(browser);
+        state.settings = Running::defaults();
+        state
+    }
+
+    #[tokio::test]
+    async fn a_capture_off_on_a_stale_socket_keeps_the_recorder_when_reconnect_fails() {
+        let mut state = stale_cdp_state().await;
+        // The relaunch that reconnects the dead socket cannot start, so it
+        // fails and its settings roll back.
+        state.settings.set(
+            Key::ExecutablePath,
+            json!("/nonexistent/agent-browser-stale-socket-chrome"),
+        );
+        state.settings.set(Key::Capture, json!(["flow"]));
+        state.har_recording = true;
+        state
+            .flow
+            .begin_capture(Some("https://example.com/".to_string()));
+        state.flow.begin(
+            "click",
+            &json!({ "action": "click", "selector": "#x" }),
+            &crate::native::element::RefMap::new(),
+            None,
+            None,
+            0,
+        );
+
+        let response = execute_command(
+            &json!({
+                "id": "off",
+                "action": "click",
+                "selector": "#x",
+                "settings": { "capture": [] },
+            }),
+            &mut state,
+        )
+        .await;
+
+        assert_eq!(response["success"], false, "{response}");
+        assert!(
+            state.flow.active(),
+            "the recorder survives a failed reconnect"
+        );
+        assert_eq!(
+            state.flow.steps()["steps"].as_array().unwrap().len(),
+            2,
+            "the recorded step and the failed command survive a failed reconnect"
+        );
+        assert!(state.har_recording);
+        assert!(
+            state.settings.captures_flow(),
+            "the capture setting rolls back with the failed relaunch"
+        );
+    }
+
+    #[tokio::test]
+    async fn capture_in_place_refuses_a_user_har_recording_and_keeps_its_entries() {
+        let mut state = running_cdp_state().await;
+        state.har_recording = true;
+        state.har_entries.push(HarEntry::default());
+
+        let response = execute_command(
+            &json!({
+                "id": "capture",
+                "action": "click",
+                "selector": "#x",
+                "settings": { "capture": ["flow"] },
+            }),
+            &mut state,
+        )
+        .await;
+
+        let error = response["error"].as_str().unwrap_or_default();
+        assert!(error.contains("har_in_use"), "{response}");
+        assert!(error.contains("network har stop"), "{response}");
+        assert!(state.har_recording, "the user recording keeps running");
+        assert_eq!(
+            state.har_entries.len(),
+            1,
+            "the user's HAR entries must be kept"
+        );
+        assert!(state.browser.is_some(), "the browser stays alive");
+        assert!(!state.flow.active());
+        assert!(
+            !state.settings.captures_flow(),
+            "a refused capture is not stored"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_denied_command_does_not_start_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = dir.path().join("deny-click.json");
+        fs::write(&policy, r#"{"deny":["click"]}"#).unwrap();
+        let mut state = running_cdp_state().await;
+
+        let response = execute_command(
+            &json!({
+                "id": "capture",
+                "action": "click",
+                "selector": "#x",
+                "settings": {
+                    "capture": ["flow"],
+                    "action-policy": policy.to_str().unwrap(),
+                },
+            }),
+            &mut state,
+        )
+        .await;
+
+        assert!(
+            response["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("denied by policy"),
+            "{response}"
+        );
+        assert!(!state.flow.active(), "a denied command records nothing");
+        assert!(!state.settings.captures_flow());
+        assert!(state.browser.is_some());
+    }
+
+    #[tokio::test]
+    async fn enabling_capture_is_gated_by_the_network_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        for rule in ["network", "har_start"] {
+            let policy = dir.path().join(format!("deny-{rule}.json"));
+            fs::write(&policy, format!(r#"{{"deny":["{rule}"]}}"#)).unwrap();
+            let mut state = running_cdp_state().await;
+            let response = execute_command(
+                &json!({
+                    "id": rule,
+                    "action": "click",
+                    "selector": "#x",
+                    "settings": {
+                        "capture": ["flow"],
+                        "action-policy": policy.to_str().unwrap(),
+                    },
+                }),
+                &mut state,
+            )
+            .await;
+            assert!(
+                response["error"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("denied by policy"),
+                "{rule}: {response}"
+            );
+            assert!(!state.flow.active(), "{rule}: capture must not start");
+            assert!(!state.har_recording, "{rule}: HAR must not start");
+            assert!(
+                !state.settings.captures_flow(),
+                "{rule}: the setting is not stored"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn enabling_capture_parks_confirmation_before_starting_har() {
+        let dir = tempfile::tempdir().unwrap();
+        for rule in ["network", "har_start"] {
+            let policy = dir.path().join(format!("confirm-{rule}.json"));
+            fs::write(&policy, format!(r#"{{"confirm":["{rule}"]}}"#)).unwrap();
+            let mut state = running_cdp_state().await;
+            let response = execute_command(
+                &json!({
+                    "id": rule,
+                    "action": "click",
+                    "selector": "#x",
+                    "settings": {
+                        "capture": ["flow"],
+                        "action-policy": policy.to_str().unwrap(),
+                    },
+                }),
+                &mut state,
+            )
+            .await;
+            assert_eq!(
+                response["data"]["confirmation_required"], true,
+                "{rule}: {response}"
+            );
+            assert_eq!(
+                response["data"]["action"], "har_start",
+                "{rule}: {response}"
+            );
+            assert!(state.pending_confirmation.is_some(), "{rule}: {response}");
+            assert!(!state.flow.active(), "{rule}: capture must not start");
+            assert!(!state.har_recording, "{rule}: HAR must not start");
+        }
+    }
+
+    #[tokio::test]
+    async fn confirm_and_deny_still_gate_capture_through_confirm_actions() {
+        for category in ["network", "har_start"] {
+            // Without a pending confirmation, repeating `--capture flow` on
+            // `confirm` or `deny` must never start HAR or capture.
+            for action in ["confirm", "deny"] {
+                let mut state = running_cdp_state().await;
+                state.confirm_actions = ConfirmActions::parse(category);
+                let response = execute_command(
+                    &json!({
+                        "id": action,
+                        "action": action,
+                        "settings": { "capture": ["flow"] },
+                    }),
+                    &mut state,
+                )
+                .await;
+                assert_eq!(
+                    response["success"], false,
+                    "{category}/{action}: {response}"
+                );
+                assert!(
+                    !state.flow.active(),
+                    "{category}/{action}: capture must not start"
+                );
+                assert!(
+                    !state.har_recording,
+                    "{category}/{action}: HAR must not start"
+                );
+            }
+
+            // Confirming a parked command while repeating `--capture flow` on
+            // `confirm` must replay the parked command, not park `confirm`.
+            let mut state = running_cdp_state().await;
+            state.confirm_actions = ConfirmActions::parse(category);
+            let parked = execute_command(
+                &json!({
+                    "id": "c1",
+                    "action": "flow_steps",
+                    "settings": { "capture": ["flow"] },
+                }),
+                &mut state,
+            )
+            .await;
+            assert_eq!(parked["data"]["confirmation_required"], true, "{parked}");
+            assert_eq!(parked["data"]["action"], "har_start", "{parked}");
+            assert_eq!(
+                state.pending_confirmation.as_ref().unwrap().cmd["action"],
+                "flow_steps"
+            );
+
+            let confirmed = execute_command(
+                &json!({
+                    "id": "c2",
+                    "action": "confirm",
+                    "settings": { "capture": ["flow"] },
+                }),
+                &mut state,
+            )
+            .await;
+            assert_eq!(confirmed["success"], true, "{category}: {confirmed}");
+            assert_eq!(
+                confirmed["data"]["confirmed"], true,
+                "{category}: {confirmed}"
+            );
+            assert_eq!(
+                confirmed["data"]["action"], "har_start",
+                "{category}: {confirmed}"
+            );
+            assert_eq!(
+                confirmed["data"]["result"]["success"], true,
+                "{category}: parked flow_steps should run: {confirmed}"
+            );
+            assert!(
+                state.pending_confirmation.is_none(),
+                "{category}: pending confirmation must be consumed"
+            );
+            assert!(
+                state.flow.active(),
+                "{category}: replayed parked command should enable capture"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_browserless_command_stores_capture_without_failing_on_a_fresh_daemon() {
+        let mut state = DaemonState::new();
+        let response = execute_command(
+            &json!({
+                "id": "list",
+                "action": "flow_list",
+                "settings": { "capture": ["flow"] },
+            }),
+            &mut state,
+        )
+        .await;
+        assert_eq!(response["success"], true, "{response}");
+        assert!(
+            state.settings.captures_flow(),
+            "setting should be stored for the next launch"
+        );
+        assert!(
+            !state.flow.active(),
+            "no browser is open yet, so capture waits for launch"
+        );
+        // A later launch inheriting that staged capture must still check the
+        // current network policy before starting HAR.
+        let dir = tempfile::tempdir().unwrap();
+        let policy = dir.path().join("deny-network.json");
+        fs::write(&policy, r#"{"deny":["network"]}"#).unwrap();
+        let denied = execute_command(
+            &json!({
+                "id": "open",
+                "action": "navigate",
+                "url": "https://example.com",
+                "settings": { "action-policy": policy.to_str().unwrap() },
+            }),
+            &mut state,
+        )
+        .await;
+        assert_eq!(denied["success"], false, "{denied}");
+        assert!(
+            denied["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("har_start"),
+            "staged capture launch must check har_start policy: {denied}"
+        );
+        assert!(
+            state.browser.is_none(),
+            "denied launch must not start Chrome"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restore_key_change_refuses_capture_before_it_closes_the_browser() {
+        let mut state = running_cdp_state().await;
+        state.har_recording = true;
+        state.har_entries.push(HarEntry::default());
+
+        let response = execute_command(
+            &json!({
+                "id": "restore",
+                "action": "click",
+                "selector": "#x",
+                "settings": {
+                    "capture": ["flow"],
+                    "restore-key": "other-key",
+                },
+            }),
+            &mut state,
+        )
+        .await;
+
+        let error = response["error"].as_str().unwrap_or_default();
+        assert!(error.contains("har_in_use"), "{response}");
+        assert!(state.browser.is_some(), "the browser must stay alive");
+        assert!(state.har_recording);
+        assert_eq!(state.har_entries.len(), 1, "the user's entries are kept");
+        assert!(!state.flow.active());
+        assert!(!state.settings.captures_flow());
+        assert_eq!(
+            state.settings.get(Key::RestoreKey),
+            None,
+            "the restore unit must not run"
+        );
+    }
+
+    #[tokio::test]
+    async fn enabling_capture_records_the_command_that_turned_it_on() {
+        let mut state = running_cdp_state().await;
+        let response = execute_command(
+            &json!({
+                "id": "on",
+                "action": "snapshot",
+                "settings": { "capture": ["flow"] },
+            }),
+            &mut state,
+        )
+        .await;
+        assert!(state.flow.active(), "{response}");
+        let steps = state.flow.steps();
+        assert_eq!(steps["steps"].as_array().unwrap().len(), 1, "{steps}");
+        assert!(
+            steps["steps"][0]["command"]
+                .as_str()
+                .is_some_and(|command| command.starts_with("snapshot")),
+            "{steps}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_forced_relaunch_refuses_enabling_capture_while_a_user_har_runs() {
+        let mut state = running_cdp_state().await;
+        state.har_recording = true;
+        state.har_entries.push(HarEntry::default());
+
+        let response = execute_command(
+            &json!({
+                "id": "relaunch",
+                "action": "launch",
+                "headless": true,
+                "settings": { "capture": ["flow"], "relaunch": true },
+            }),
+            &mut state,
+        )
+        .await;
+
+        let error = response["error"].as_str().unwrap_or_default();
+        assert!(error.contains("har_in_use"), "{response}");
+        assert!(
+            state.browser.is_some(),
+            "the running browser must stay alive"
+        );
+        assert!(state.har_recording);
+        assert_eq!(state.har_entries.len(), 1, "the user's entries are kept");
+        assert!(!state.flow.active());
+        assert!(!state.settings.captures_flow());
+    }
+
+    #[tokio::test]
+    async fn a_capture_off_relaunch_keeps_the_recorder_until_the_launch_succeeds() {
+        let mut state = running_cdp_state().await;
+        state.settings.set(Key::Capture, json!(["flow"]));
+        state.har_recording = true;
+        state
+            .flow
+            .begin_capture(Some("https://example.com/".to_string()));
+        state.flow.begin(
+            "click",
+            &json!({ "action": "click", "selector": "#x" }),
+            &crate::native::element::RefMap::new(),
+            None,
+            None,
+            0,
+        );
+
+        let patch = Patch::from_wire(Some(&json!({
+            "capture": [],
+            "relaunch": true,
+        })))
+        .unwrap();
+        super::apply_settings_patch(&mut state, &patch, super::SettingsPass::Launch)
+            .await
+            .unwrap();
+
+        // The relaunch that follows can still fail and roll the setting back,
+        // so the recorder and its steps are kept until that launch succeeds.
+        assert!(state.flow.active());
+        assert_eq!(
+            state.flow.steps()["steps"].as_array().unwrap().len(),
+            1,
+            "recorded steps survive the relaunch"
+        );
+        assert!(state.har_recording);
+
+        // The launch succeeded: only now is the recording stopped, and the
+        // unsaved steps are reported.
+        super::reconcile_flow_capture(&mut state).await.unwrap();
+        assert!(!state.flow.active());
+        assert!(!state.har_recording);
+        assert_eq!(
+            state.pending_action_warning(),
+            Some("flow capture stopped with 1 unsaved step(s)")
+        );
+    }
+
+    #[tokio::test]
+    async fn turning_capture_off_in_place_stops_the_recorder() {
+        let mut state = running_cdp_state().await;
+        state.settings.set(Key::Capture, json!(["flow"]));
+        state.har_recording = true;
+        state
+            .flow
+            .begin_capture(Some("https://example.com/".to_string()));
+        let refs = crate::native::element::RefMap::new();
+        let click = json!({ "action": "click", "selector": "#x" });
+        state.flow.begin("click", &click, &refs, None, None, 0);
+        state.flow.begin("click", &click, &refs, None, None, 0);
+
+        let response = execute_command(
+            &json!({
+                "id": "off",
+                "action": "flow_list",
+                "settings": { "capture": [] },
+            }),
+            &mut state,
+        )
+        .await;
+
+        assert_eq!(response["success"], true, "{response}");
+        assert!(!state.flow.active(), "clearing capture stops recording");
+        assert!(!state.har_recording);
+        assert!(state.har_entries.is_empty());
+        assert!(!state.settings.captures_flow());
+        assert!(
+            response["warning"].as_str().is_some_and(
+                |warning| warning.contains("flow capture stopped with 2 unsaved step(s)")
+            ),
+            "{response}"
+        );
+    }
+
+    #[tokio::test]
+    async fn in_place_capture_refuses_a_non_cdp_backend_and_keeps_it_alive() {
+        let mut state = DaemonState::new();
+        state.webdriver = Some(WebDriverSession::stub());
+        let patch = Patch::from_entries([(Key::Capture, Requested::Set(json!(["flow"])))]);
+
+        let err =
+            match super::apply_settings_patch(&mut state, &patch, super::SettingsPass::InPlace)
+                .await
+            {
+                Ok(_) => panic!("a non-CDP backend must refuse capture"),
+                Err(error) => error,
+            };
+
+        assert_eq!(err, super::FLOW_CAPTURE_PROTOCOL_ERROR);
+        assert!(state.webdriver.is_some(), "the browser stays alive");
+        assert!(!state.flow.active());
+        assert!(
+            !state.settings.captures_flow(),
+            "a refused capture is not stored"
+        );
     }
 
     #[tokio::test]
