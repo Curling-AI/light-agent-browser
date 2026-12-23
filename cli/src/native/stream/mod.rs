@@ -1,3 +1,4 @@
+mod cast;
 mod cdp_loop;
 pub(crate) mod chat;
 mod dashboard;
@@ -35,8 +36,9 @@ use crate::session_settings::IdleTimeout;
 /// a daemon-wide switch would leave connected clients decoding blind, and png
 /// measures about 3x larger.
 ///
-/// Not an invariant, though. `screencast_start` reconfigures the same shared
-/// screencast, so an explicit png request does reach stream clients mid-flight.
+/// An explicit `screencast_start` has a format of its own, but on Chrome its png
+/// frames never reach the stream clients: it is refused next to one, and the
+/// next one ends it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreencastConfig {
     pub quality: i32,
@@ -77,8 +79,8 @@ impl ScreencastConfig {
     fn parse(quality: Option<&str>, max_width: Option<&str>, max_height: Option<&str>) -> Self {
         let d = Self::default();
         // CDP types these as signed, so a value past i32::MAX makes it reject
-        // the whole command. The caller discards that error, so the stream
-        // would stop with no frames and no signal.
+        // the whole command. The value would stay the same in every retry, so
+        // no frame would ever arrive.
         let dimension = |v: Option<&str>| {
             v.and_then(|s| s.trim().parse::<u32>().ok())
                 .filter(|n| *n > 0 && *n <= i32::MAX as u32)
@@ -260,6 +262,8 @@ pub struct StreamServer {
     /// to the newest frame instead of draining a stale ordered backlog.
     frame_watch: watch::Sender<Option<Arc<StreamFrame>>>,
     client_count: Arc<Mutex<usize>>,
+    /// Fork: what the clients ask of the screencast.
+    pub(crate) cast: Arc<cast::CastDemands>,
     client_slot: Arc<RwLock<Option<Arc<CdpClient>>>>,
     firefox_live: Arc<RwLock<Option<FirefoxLive>>>,
     /// The active CDP page session ID (from Target.attachToTarget).
@@ -416,9 +420,31 @@ impl StreamServer {
     }
 
     /// Override the cached screencast state for explicit CLI start/stop commands.
-    pub async fn set_screencasting(&self, active: bool) {
-        let mut guard = self.screencasting.lock().await;
-        *guard = active;
+    ///
+    /// Fork: sends `command`, the explicit start or stop of a CDP session. The CDP
+    /// loop ends an explicit screencast by itself, so only this server knows
+    /// whether one runs. The loop waits for the result of `command` first.
+    pub(crate) async fn set_screencasting(
+        &self,
+        session_id: &str,
+        start: bool,
+        command: impl std::future::Future<Output = Result<(), String>>,
+    ) -> Result<(), String> {
+        let mut explicit = self.cast.explicit.lock().await;
+        // On another engine the clients have no capture but an explicit one.
+        let captures = crate::native::actions::engine_has_chrome_extensions;
+        let watched = self.has_clients().await && captures(&self.last_engine.read().await);
+        if start && (watched || self.is_screencasting().await) {
+            // Between two frames of the stream, Chrome itself would accept it.
+            return Err("Screencast already active".to_string());
+        }
+        if !start && explicit.as_deref() != Some(session_id) {
+            return Err("No screencast active".to_string());
+        }
+        command.await?;
+        *explicit = start.then(|| session_id.to_string());
+        *self.screencasting.lock().await = start;
+        Ok(())
     }
 
     /// Update and broadcast the recording state.
@@ -437,8 +463,23 @@ impl StreamServer {
         if let Some(task) = self.accept_task.lock().await.take() {
             let _ = task.await;
         }
-        if let Some(task) = self.cdp_task.lock().await.take() {
-            let _ = task.await;
+        if let Some(mut task) = self.cdp_task.lock().await.take() {
+            // Fork: the loop can be waiting for a browser that hangs.
+            let limit = std::time::Duration::from_secs(5);
+            if tokio::time::timeout(limit, &mut task).await.is_err() {
+                task.abort();
+                // It sent no stop, and the browser can come back with the
+                // capture on.
+                let client = self.client_slot.read().await.clone();
+                let session_id = self.cdp_session_id.read().await.clone();
+                tokio::spawn(async move {
+                    if let Some(client) = client {
+                        let stop = "Page.stopScreencast";
+                        let sent = client.send_command_no_wait(stop, None, session_id.as_deref());
+                        let _ = sent.await;
+                    }
+                });
+            }
         }
     }
 
@@ -470,6 +511,7 @@ impl StreamServer {
         let (frame_watch_tx, frame_watch_rx) = watch::channel::<Option<Arc<StreamFrame>>>(None);
         let screencast_config = Arc::new(ScreencastConfig::from_env());
         let client_count = Arc::new(Mutex::new(0usize));
+        let cast = Arc::new(cast::CastDemands::default());
         let client_notify = Arc::new(Notify::new());
         let screencasting = Arc::new(Mutex::new(false));
         let cdp_session_id = Arc::new(RwLock::new(None::<String>));
@@ -484,6 +526,7 @@ impl StreamServer {
 
         let frame_tx_clone = frame_tx.clone();
         let client_count_clone = client_count.clone();
+        let cast_clone = cast.clone();
         let client_slot_clone = client_slot.clone();
         let notify_clone = client_notify.clone();
         let idle_activity_clone = idle_activity.clone();
@@ -507,6 +550,7 @@ impl StreamServer {
                 frame_tx_clone,
                 frame_watch_accept,
                 client_count_clone,
+                cast_clone,
                 client_slot_clone,
                 firefox_live_accept,
                 notify_clone,
@@ -531,6 +575,7 @@ impl StreamServer {
         let client_notify_bg = client_notify.clone();
         let screencasting_bg = screencasting.clone();
         let client_count_bg = client_count.clone();
+        let cast_bg = cast.clone();
         let cdp_session_bg = cdp_session_id.clone();
         let vw_bg = viewport_width.clone();
         let vh_bg = viewport_height.clone();
@@ -548,6 +593,7 @@ impl StreamServer {
                 client_notify_bg,
                 screencasting_bg,
                 client_count_bg,
+                cast_bg,
                 cdp_session_bg,
                 vw_bg,
                 vh_bg,
@@ -567,6 +613,7 @@ impl StreamServer {
                 frame_watch: frame_watch_tx,
                 screencast_config,
                 client_count,
+                cast,
                 client_slot: client_slot.clone(),
                 firefox_live,
                 cdp_session_id,
@@ -1315,6 +1362,42 @@ mod tests {
             "first frame waited {:?} on a send that never happened",
             waited
         );
+
+        server.shutdown().await;
+    }
+
+    /// The capture follows the cap of each connection for as long as it lasts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_max_fps_reaches_the_capture() {
+        async fn expect_fps(server: &StreamServer, expected: Option<u32>) {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while server.cast.fps() != expected && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(server.cast.fps(), expected);
+        }
+        let (server, _slot) = StreamServer::start_without_client(
+            0,
+            "t13".to_string(),
+            true,
+            Arc::new(IdleActivity::new()),
+        )
+        .await
+        .expect("server start");
+
+        let _slow = connect_client_to(&server, "/?maxFps=5").await;
+        expect_fps(&server, Some(5)).await;
+        let mut fast = connect_client_to(&server, "/?maxFps=10").await;
+        expect_fps(&server, Some(10)).await;
+        for (config, fps) in [
+            (r#"{"type":"config","maxFps":20}"#, Some(20)),
+            (r#"{"type":"config","maxFps":0}"#, None),
+        ] {
+            fast.send(Message::Text(config.to_string())).await.unwrap();
+            expect_fps(&server, fps).await;
+        }
+        drop(fast);
+        expect_fps(&server, Some(5)).await;
 
         server.shutdown().await;
     }

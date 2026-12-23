@@ -1740,6 +1740,12 @@ impl CdpClient {
         self.pending.lock().await.len()
     }
 
+    /// Test-only: blocks every send until the guard drops.
+    #[cfg(test)]
+    pub(crate) async fn hold_sends(&self) -> impl Sized + '_ {
+        self.ws_tx.lock().await
+    }
+
     /// Test-only: count of in-flight raw commands still awaiting a response,
     /// so a test can assert close, reader EOF and cancellation released them.
     #[cfg(test)]
