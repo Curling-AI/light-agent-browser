@@ -693,11 +693,11 @@
       },
       {
         "from": "An explicit `screencast_start` reconfigures the same underlying screencast, so a client can see the format change mid-stream.",
-        "to": "While an explicit `screencast_start` runs, clients receive its frames, so a client can see the format change mid-stream."
+        "to": "Clients never receive the png frames of an explicit `screencast_start`, so the format does not change mid-stream."
       },
       {
         "from": "An explicit screencast_start reconfigures the same underlying screencast, so a client can see the format change mid-stream.",
-        "to": "While an explicit screencast_start runs, clients receive its frames, so a client can see the format change mid-stream."
+        "to": "Clients never receive the png frames of an explicit screencast_start, so the format does not change mid-stream."
       },
       {
         "from": "Browser clients must load from `localhost`, `127.0.0.1`, `::1` or `file://`. Any other origin gets a 403 on the upgrade and needs a proxy.",

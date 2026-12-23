@@ -5488,8 +5488,11 @@ Notes:
     viewportWidth and viewportHeight are the configured viewport and can
     differ from it.
   - 'screencast_start' and 'screencast_stop' still control explicit CDP screencasts.
-    'screencast_start' fails while the clients' caps set the capture rate. With no
-    clients connected, the server ends an explicit screencast.
+    'screencast_start' fails with 'Screencast already active' while any client is
+    connected. With no clients, the server ends an explicit screencast right away,
+    so run 'stream disable' first. 'screencast_stop' fails with 'No screencast
+    active' when no explicit screencast runs, and never ends the capture that
+    feeds the clients.
   - Streaming is always enabled. Set AGENT_BROWSER_STREAM_PORT to bind to a
     specific port instead of the default OS-assigned port. If that port is
     taken when the daemon starts, it binds an OS-assigned one instead.

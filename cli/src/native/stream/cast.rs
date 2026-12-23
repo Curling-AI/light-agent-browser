@@ -9,7 +9,8 @@
 //! still and the screencast stays on, waiting for the next change.
 //!
 //! The clients also set the encoding. It changes only by a stop and a start, and
-//! frames in the old encoding are dropped between the two.
+//! frames in the old encoding are dropped between the two. Chrome can still send
+//! one after it answers the stop.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
@@ -29,7 +30,7 @@ use crate::native::cdp::types::CdpEvent;
 const MAX_PAUSED_FPS: u32 = 30;
 
 /// Wait before repeating a start that Chrome refused. It does that for a moment
-/// while it replaces the page.
+/// while it replaces the page. Doubles up to `NO_FRAME` while it keeps refusing.
 const REFUSED: Duration = Duration::from_millis(250);
 
 /// Wait before repeating a start that brought no frame.
@@ -41,13 +42,13 @@ pub(crate) struct CastDemands {
     /// One per connection. The connection owns it, so an aborted one withdraws
     /// its demand too.
     clients: std::sync::Mutex<Vec<Weak<Demand>>>,
-    /// The CDP session whose capture belongs to an explicit `screencast_start`,
-    /// with its own format and size, until the CDP loop ends it.
+    /// The CDP session of an explicit `screencast_start`. It runs only while no
+    /// client is connected: the stream ends it, and refuses one next to a client.
     explicit: std::sync::Mutex<Option<String>>,
-    /// Orders the starts and stops: held from the decision to send one until
-    /// Chrome answers and the result is registered. The `screencasting` flag has
-    /// a lock of its own, which nobody holds during that wait, so a browser that
-    /// went silent does not block who only reads the flag.
+    /// Held from the decision to start or stop an explicit screencast, or to take
+    /// over from one, until Chrome answers and the result is registered. The
+    /// `screencasting` flag has a lock of its own, which nobody holds during that
+    /// wait, so a browser that went silent does not block who only reads the flag.
     pub(super) order: Mutex<()>,
 }
 
@@ -72,18 +73,18 @@ impl CastDemands {
         *self.explicit.lock().unwrap_or_else(|e| e.into_inner()) = session_id.map(String::from);
     }
 
-    pub(super) fn is_explicit(&self, session_id: Option<&str>) -> bool {
+    pub(super) fn is_explicit(&self, session_id: &str) -> bool {
         let explicit = self.explicit.lock().unwrap_or_else(|e| e.into_inner());
-        explicit.is_some() && explicit.as_deref() == session_id
+        explicit.as_deref() == Some(session_id)
     }
 
-    pub(super) fn explicit_session(&self) -> Option<String> {
-        let explicit = self.explicit.lock().unwrap_or_else(|e| e.into_inner());
-        explicit.clone()
+    fn take_explicit(&self) -> Option<String> {
+        let mut explicit = self.explicit.lock().unwrap_or_else(|e| e.into_inner());
+        explicit.take()
     }
 
     /// The rate that satisfies every client, or `None` to never pause.
-    pub(crate) fn fps(&self) -> Option<u32> {
+    pub(super) fn fps(&self) -> Option<u32> {
         let configs = self.configs().into_iter();
         let caps = configs.map(|config| match config.max_fps {
             0 => u32::MAX,
@@ -112,23 +113,23 @@ impl CastDemands {
     }
 }
 
-/// Ends the capture of a session, an explicit one too. One that already runs in
-/// the next session keeps its owner.
+/// Ends the capture that runs, of the stream in `session_id` or an explicit one,
+/// and registers whether the stream captures from now on. An explicit start is
+/// refused as long as it does, so nothing else has to look for one.
 pub(super) async fn end_capture(
     client: &CdpClient,
     session_id: Option<&str>,
     screencasting: &Mutex<bool>,
     demands: &CastDemands,
+    next: bool,
 ) {
     let _order = demands.order.lock().await;
-    let active = std::mem::take(&mut *screencasting.lock().await);
-    let explicit = demands.is_explicit(session_id);
-    if active || explicit {
+    let active = std::mem::replace(&mut *screencasting.lock().await, next);
+    let explicit = demands.take_explicit();
+    if active {
+        let session_id = explicit.as_deref().or(session_id);
         let stop = client.send_command_no_params("Page.stopScreencast", session_id);
         let _ = stop.await;
-    }
-    if explicit {
-        demands.set_explicit(None);
     }
 }
 
@@ -138,10 +139,11 @@ pub(super) struct Pacer {
     session_id: Option<String>,
     params: Value,
     demands: Arc<CastDemands>,
-    screencasting: Arc<Mutex<bool>>,
     paused: bool,
     /// `params` changed after the last start.
     restart: bool,
+    /// The wait before the next start, if Chrome refuses this one.
+    refused: Duration,
     /// When the last start was sent. Rates count from start to start, so the
     /// wait for the first frame does not add to the period.
     started: Instant,
@@ -159,17 +161,16 @@ impl Pacer {
         session_id: Option<String>,
         params: Value,
         demands: Arc<CastDemands>,
-        screencasting: Arc<Mutex<bool>>,
     ) -> Self {
         Self {
             client,
             session_id,
             params,
             demands,
-            screencasting,
             // The first `resume` starts the capture.
             paused: true,
             restart: false,
+            refused: REFUSED,
             started: Instant::now(),
             due: None,
             last: String::new(),
@@ -177,8 +178,8 @@ impl Pacer {
         }
     }
 
-    /// Pauses after a published frame, unless the page is still, a client wants
-    /// every frame, or `screencast_stop` ended the capture.
+    /// Pauses after a published frame, unless the page is still or a client wants
+    /// every frame.
     // shortcut: on a remote browser the round trips can make a cycle longer than
     // the frame interval, and the real rate then falls below `maxFps`; keep the
     // capture on if a provider needs the full rate.
@@ -193,33 +194,26 @@ impl Pacer {
             self.due = Some(Instant::now());
             return;
         }
-        // Held from the check to the stop: an explicit start in between would be
-        // stopped, and nothing would start it again.
-        let _order = self.demands.order.lock().await;
-        let active = *self.screencasting.lock().await;
-        let explicit = self.demands.is_explicit(self.session_id.as_deref());
-        let wanted = self.demands.fps();
-        let Some(fps) = wanted.filter(|_| !explicit && self.last != data) else {
+        let Some(fps) = self.demands.fps().filter(|_| self.last != data) else {
             return;
         };
         self.last = data.to_string();
-        if active {
-            let session_id = self.session_id.as_deref();
-            let stop = self
-                .client
-                .send_command_no_wait("Page.stopScreencast", None, session_id);
-            let _ = stop.await;
-            self.paused = true;
-            self.ended = cast;
-            self.due = Some(self.started + Duration::from_secs(1) / fps);
-        }
+        let session_id = self.session_id.as_deref();
+        let stop = self
+            .client
+            .send_command_no_wait("Page.stopScreencast", None, session_id);
+        let _ = stop.await;
+        self.paused = true;
+        self.ended = cast;
+        self.due = Some(self.started + Duration::from_secs(1) / fps);
     }
 
     /// Restarts the capture when the clients' demands change its encoding. One that
     /// waits for its first frame restarts after it: a client that keeps changing
     /// its encoding could hold back every frame.
     pub(super) fn update(&mut self, params: Value) {
-        if self.params == params {
+        // Paused without a start to come: the engine has no screencast.
+        if self.params == params || (self.paused && self.due.is_none()) {
             return;
         }
         self.params = params;
@@ -243,6 +237,7 @@ impl Pacer {
     /// Sends the pending start now: a new page may have replaced the one Chrome
     /// refused to capture.
     pub(super) fn hurry(&mut self) {
+        self.refused = REFUSED;
         if self.due.is_some() {
             self.due = Some(Instant::now());
         }
@@ -264,34 +259,36 @@ impl Pacer {
         self.due = None;
         self.restart = false;
         let repeated = !std::mem::take(&mut self.paused);
-        // An explicit start or stop holds it until it is registered, so none is in
-        // flight here.
-        let _order = self.demands.order.lock().await;
-        let active = *self.screencasting.lock().await;
-        if active && !self.demands.is_explicit(self.session_id.as_deref()) {
-            if repeated {
-                // Chrome refuses to start a screencast that is still active. Its
-                // reply comes after the last frame of the old one, so a frame
-                // that arrives later answers the start below.
-                let session_id = self.session_id.as_deref();
-                let stop = self
-                    .client
-                    .send_command_no_params("Page.stopScreencast", session_id);
-                let _ = stop.await;
-                preserve_queued_non_frame_events(events, queued);
-            }
-            self.started = Instant::now();
-            self.due = Some(self.started + NO_FRAME);
-            // The reply comes before the first frame, so waiting costs no time.
-            let params = Some(self.params.clone());
-            let session_id = self.session_id.as_deref();
-            let start = self
-                .client
-                .send_command("Page.startScreencast", params, session_id);
-            if start.await.is_err() {
-                self.due = Some(Instant::now() + REFUSED);
-            }
+        // No tab is left, or the browser is gone. The loop starts over with the next.
+        if self.session_id.is_none() || !self.client.is_transport_open() {
+            return;
         }
+        let session_id = self.session_id.as_deref();
+        if repeated {
+            // Chrome refuses to start a screencast that is still active. The
+            // frames of the old one mostly come before the reply. They must not
+            // count as an answer to the start below.
+            let stop = self
+                .client
+                .send_command_no_params("Page.stopScreencast", session_id);
+            let _ = stop.await;
+            preserve_queued_non_frame_events(events, queued);
+        }
+        self.started = Instant::now();
+        // The reply comes before the first frame, so waiting costs no time.
+        let params = Some(self.params.clone());
+        let start = self
+            .client
+            .send_command("Page.startScreencast", params, session_id);
+        let wait = if start.await.is_ok() {
+            self.refused = REFUSED;
+            NO_FRAME
+        } else {
+            let longer = (self.refused * 2).min(NO_FRAME);
+            std::mem::replace(&mut self.refused, longer)
+        };
+        // Counts from the reply, which a slow browser can take long to send.
+        self.due = Some(Instant::now() + wait);
     }
 }
 
