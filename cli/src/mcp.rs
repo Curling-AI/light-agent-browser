@@ -1941,7 +1941,7 @@ fn parity_tools() -> Vec<Value> {
         tool(
             TOOL_STREAM_ENABLE,
             "Stream enable",
-            "Enable runtime WebSocket streaming.",
+            "Enable runtime WebSocket streaming. Clients of the stream port must send Authorization: Bearer <token>, with the token read from <session>.stream-token in the socket directory.",
             json!({ "port": { "type": "integer" } }),
             &[],
         ),
@@ -1955,7 +1955,7 @@ fn parity_tools() -> Vec<Value> {
         tool(
             TOOL_STREAM_STATUS,
             "Stream status",
-            "Show streaming status.",
+            "Show streaming status. Clients of the stream port must send Authorization: Bearer <token>, with the token read from <session>.stream-token in the socket directory.",
             json!({}),
             &[],
         ),
@@ -2066,7 +2066,7 @@ fn parity_tools() -> Vec<Value> {
         tool(
             TOOL_DASHBOARD_START,
             "Dashboard start",
-            "Start dashboard server. Loopback access requires no token. When the dashboard is exposed through a reverse proxy, configure its exact browser origin with allowedOrigins and open the returned private URL. Stop a running dashboard before changing its port or allowed origins.",
+            "Start dashboard server. Loopback access requires no token. When the dashboard is exposed through a reverse proxy, configure its exact browser origin with allowedOrigins and open the returned private URL. Stop a running dashboard before changing its port or allowed origins, or after upgrading agent-browser.",
             json!({
                 "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
                 "allowedOrigins": {

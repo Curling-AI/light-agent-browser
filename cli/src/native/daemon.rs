@@ -211,11 +211,23 @@ pub async fn run_daemon(session: &str) {
     .await
     {
         Ok((stream_server, client_slot)) => {
-            stream_client = Some(client_slot.clone());
-            if let Err(e) = fs::write(&stream_path, stream_server.port().to_string()) {
-                let _ = writeln!(std::io::stderr(), "Failed to write .stream file: {}", e);
+            // Fork: published only once its token and port are on disk; on failure
+            // the server is shut down, and a later `stream enable` tries again.
+            match crate::native::stream::token::write_discovery_files(
+                &socket_dir,
+                session,
+                &stream_server,
+            )
+            .await
+            {
+                Ok(()) => {
+                    stream_client = Some(client_slot.clone());
+                    stream_server_instance = Some(Arc::new(stream_server));
+                }
+                Err(e) => {
+                    let _ = writeln!(std::io::stderr(), "Stream server stopped: {}", e);
+                }
             }
-            stream_server_instance = Some(Arc::new(stream_server));
         }
         Err(e) => {
             let _ = writeln!(std::io::stderr(), "Stream server failed to start: {}", e);

@@ -214,7 +214,8 @@ pub fn is_agent_browser_process(pid: u32) -> bool {
         path = if n > 0 {
             Some(String::from_utf8_lossy(&buf[..n as usize]).into_owned())
         } else {
-            None
+            // Fork: the path is gone once an upgrade deletes the install dir.
+            crate::native::process_name::macos_process_name(pid)
         };
     }
     #[cfg(windows)]

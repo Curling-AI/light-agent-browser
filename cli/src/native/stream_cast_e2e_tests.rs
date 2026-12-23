@@ -10,6 +10,7 @@ use tokio::time::{timeout_at, Instant};
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 use super::actions::{execute_command, DaemonState};
+use super::stream::token::{token_written_for, ws_request};
 use crate::test_utils::EnvGuard;
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -65,10 +66,12 @@ async fn e2e_stream_cast_keeps_the_last_change_and_stops_without_clients() {
     env.set("AGENT_BROWSER_SOCKET_DIR", dir.to_str().unwrap());
     let mut state = DaemonState::new();
     let stream = run(&mut state, json!({ "action": "stream_enable", "port": 0 })).await;
-    let url = format!("ws://127.0.0.1:{}/?maxFps=5", stream["port"]);
+    let port = stream["port"].as_u64().unwrap();
+    let token = token_written_for(port);
+    let request = || ws_request(port as u16, "/?maxFps=5", Some(&token));
     let page = json!({ "action": "navigate", "url": "data:text/html,<body>" });
     run(&mut state, page).await;
-    let (mut ws, _) = connect_async(&url).await.unwrap();
+    let (mut ws, _) = connect_async(request()).await.unwrap();
     expect_last_color(&mut ws, [255, 255, 255], "blank page").await;
 
     // The second change lands before, during, and after the 200 ms pause that
@@ -101,7 +104,7 @@ async fn e2e_stream_cast_keeps_the_last_change_and_stops_without_clients() {
 
     let still = "clearInterval(t); document.body.style.background = 'rgb(20,90,200)'; 0";
     eval(&mut state, still).await;
-    let (mut ws, _) = connect_async(&url).await.unwrap();
+    let (mut ws, _) = connect_async(request()).await.unwrap();
     expect_last_color(&mut ws, [20, 90, 200], "reconnected to a still page").await;
 
     // The stream ends an explicit screencast that nobody watches, and the next
@@ -110,7 +113,7 @@ async fn e2e_stream_cast_keeps_the_last_change_and_stops_without_clients() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let start = json!({ "action": "screencast_start", "format": "png" });
     run(&mut state, start.clone()).await;
-    let (_ws, _) = connect_async(&url).await.unwrap();
+    let (_ws, _) = connect_async(request()).await.unwrap();
     eval(&mut state, animate).await;
     let paced = captured(&state).await.len();
     assert!(paced > 1 && paced * 2 < uncapped, "{paced}, {uncapped}");

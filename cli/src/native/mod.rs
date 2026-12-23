@@ -56,12 +56,18 @@ pub(crate) mod scroll_align;
 mod scroll_align_e2e_tests;
 // Fork: off-the-record pages for Chrome on a fresh profile.
 pub mod private_context;
+// Fork: the stream's `action` message.
+pub(crate) mod action_event;
+#[cfg(test)]
+mod action_event_tests;
 // Fork: human-like input (--human-mode).
 pub mod human;
 // Fork: commands that finish before the CLI stops waiting.
 pub mod deadlines;
 // Fork: the Bright Data Browser API as a provider.
 pub mod brightdata;
+// Fork: macOS process names for `connection::is_agent_browser_process`.
+pub(crate) mod process_name;
 // Fork: sealed fields (fill --sealed).
 #[cfg(test)]
 mod deadlines_e2e_tests;

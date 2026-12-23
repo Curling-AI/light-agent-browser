@@ -1016,9 +1016,18 @@ struct DashboardConfig {
     allowed_origins: Vec<String>,
     #[serde(default)]
     access_token: Option<String>,
+    /// Fork: version of the binary that runs the dashboard. One from before
+    /// the stream token cannot reach the sessions of a newer daemon.
+    #[serde(default)]
+    version: Option<String>,
 }
 
 impl DashboardConfig {
+    /// Fork: whether this binary's version started the dashboard.
+    fn runs_this_version(&self) -> bool {
+        self.version.as_deref() == Some(env!("CARGO_PKG_VERSION"))
+    }
+
     fn new(port: u16, allowed_origins: Vec<String>) -> Result<Self, String> {
         let access_token = if allowed_origins.is_empty() {
             None
@@ -1029,6 +1038,7 @@ impl DashboardConfig {
             port,
             allowed_origins,
             access_token,
+            version: Some(env!("CARGO_PKG_VERSION").to_string()),
         })
     }
 
@@ -1186,30 +1196,51 @@ fn write_dashboard_config(config: &DashboardConfig) -> std::io::Result<()> {
     }
 }
 
+/// Fork: what to do when `dashboard stop` does not recognize the dashboard,
+/// for example one run from a binary whose name does not start with
+/// agent-browser. The pid may belong to another process by then (a stale
+/// `dashboard.pid` after a reboot), so the hint asks to check it first.
+fn dashboard_kill_hint(pid: u32) -> String {
+    format!(
+        "If stop says it is not running and process {pid} is still agent-browser (check with 'ps -p {pid}', or Task Manager on Windows), kill it."
+    )
+}
+
+/// Fork: every refusal names the running dashboard's pid and how to stop it
+/// by hand, for when `dashboard stop` does not recognize it
+/// (see `dashboard_kill_hint`).
 fn dashboard_config_issue(
+    pid: u32,
     running: Option<&DashboardConfig>,
     requested: &DashboardConfig,
 ) -> Option<String> {
     let Some(running) = running else {
-        return Some(
-            "Dashboard is already running, but its configuration could not be verified. Run 'agent-browser dashboard stop' before starting it again."
-                .to_string(),
-        );
+        return Some(format!(
+            "Dashboard is already running (pid {pid}), but its configuration could not be verified. Run 'agent-browser dashboard stop' before starting it again. {}",
+            dashboard_kill_hint(pid)
+        ));
     };
     if !running.has_valid_access_token() {
-        return Some(
-            "Dashboard is already running, but its access-token configuration could not be verified. Run 'agent-browser dashboard stop' before starting it again."
-                .to_string(),
-        );
+        return Some(format!(
+            "Dashboard is already running (pid {pid}), but its access-token configuration could not be verified. Run 'agent-browser dashboard stop' before starting it again. {}",
+            dashboard_kill_hint(pid)
+        ));
+    }
+    if !running.runs_this_version() {
+        return Some(format!(
+            "Dashboard is already running (pid {pid}) from another agent-browser version. Run 'agent-browser dashboard stop' before starting it again. {}",
+            dashboard_kill_hint(pid)
+        ));
     }
     if running.has_same_settings_as(requested) {
         return None;
     }
 
     Some(format!(
-        "Dashboard is already running with port {} and {}. Run 'agent-browser dashboard stop' before starting it with different settings.",
+        "Dashboard is already running (pid {pid}) with port {} and {}. Run 'agent-browser dashboard stop' before starting it with different settings. {}",
         running.port,
-        running.allowed_origins_description()
+        running.allowed_origins_description(),
+        dashboard_kill_hint(pid)
     ))
 }
 
@@ -1230,9 +1261,10 @@ fn run_dashboard_start(port: u16, allowed_origins: Vec<String>, json_mode: bool)
                     port,
                     allowed_origins,
                     access_token: None,
+                    version: Some(env!("CARGO_PKG_VERSION").to_string()),
                 };
                 if let Some(error) =
-                    dashboard_config_issue(running_config.as_ref(), &requested_config)
+                    dashboard_config_issue(pid, running_config.as_ref(), &requested_config)
                 {
                     if json_mode {
                         print_json_error(error);
@@ -3197,9 +3229,29 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(dashboard_config_issue(Some(&equivalent), &requested), None);
-        assert!(dashboard_config_issue(Some(&changed), &requested).is_some());
-        assert!(dashboard_config_issue(None, &requested).is_some());
+        assert_eq!(
+            dashboard_config_issue(4242, Some(&equivalent), &requested),
+            None
+        );
+        let older = DashboardConfig {
+            version: None,
+            ..DashboardConfig::new(equivalent.port, equivalent.allowed_origins.clone()).unwrap()
+        };
+        let bad_token = DashboardConfig {
+            access_token: None,
+            ..equivalent.clone()
+        };
+        // Fork: every refusal names the running dashboard's pid, for when
+        // `dashboard stop` does not recognize it.
+        for running in [None, Some(&bad_token), Some(&older), Some(&changed)] {
+            let issue = dashboard_config_issue(4242, running, &requested).unwrap();
+            assert!(issue.contains("(pid 4242)"), "{issue}");
+            assert!(issue.contains("dashboard stop"), "{issue}");
+            assert!(
+                issue.contains("process 4242 is still agent-browser (check with 'ps -p 4242'"),
+                "{issue}"
+            );
+        }
     }
 
     #[test]

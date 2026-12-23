@@ -23,7 +23,7 @@ agent-browser stream enable            # Create the server (--port to pin one)
 agent-browser stream disable           # Tear it down
 ```
 
-`AGENT_BROWSER_STREAM_PORT` pins the port for the whole daemon instead of passing `--port`.
+`AGENT_BROWSER_STREAM_PORT` asks for a port when the daemon starts; if it is taken, the daemon binds a free one without failing, and a later `stream enable` without `--port` picks a new one. Read the real port from `<session>.stream`.
 
 Frame encoding is daemon-wide, read once at startup:
 
@@ -39,9 +39,18 @@ Read the port from `stream status --json` rather than assuming one; the OS-assig
 
 ## Connecting
 
+Every connection to the port, WebSocket or HTTP, must send `Authorization: Bearer <token>`, or it gets a 401. The token is in `<session>.stream-token` in the socket directory, next to `<session>.stream` (the port), owner-only on Unix. Every start of the stream server (daemon start, `stream enable`) writes a new token, and a new port unless `stream enable --port` pins it (`AGENT_BROWSER_STREAM_PORT` only asks for one at daemon start and falls back to a free port when it is taken); `stream disable` removes both files. The socket directory is `AGENT_BROWSER_SOCKET_DIR`, else `$XDG_RUNTIME_DIR/agent-browser`, else `~/.agent-browser` (the temp dir's `agent-browser` without a home), plus `namespaces/<namespace>/run` under `AGENT_BROWSER_NAMESPACE`. The example assumes `~/.agent-browser` and the `default` session. Browsers cannot send the header, so open the preview UI through `agent-browser dashboard`, whose proxy adds it. The `Origin` rules below apply on top of the token: a custom viewer's reverse proxy must add the header, and a client that sends no `Origin` still needs the token.
+
+```bash
+DIR=~/.agent-browser   # the default socket directory
+PORT=$(cat "$DIR/default.stream")
+TOKEN=$(cat "$DIR/default.stream-token")
+curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/api/status"
+```
+
 Connect a WebSocket client to `ws://127.0.0.1:<port>`. Frame delivery starts automatically once a client attaches, so there is no subscribe message. Browser clients are checked by the `Origin` and `Host` of the upgrade: the `Origin` host and port must equal the `Host` the client connected to, on `localhost`, `127.0.0.1` or `[::1]` (the server itself listens on 127.0.0.1). A page on another port, a `file://` page (`Origin: null`) and any other origin get a 403. A custom viewer works when its page and the WebSocket share one authority (a reverse proxy that forwards the original `Host`); a proxy that rewrites `Host` fails. Clients that send no `Origin`, such as a server-side WebSocket client, are not restricted.
 
-The same port serves the preview UI and `/api/` JSON routes (`tabs`, `status`, `sessions`, `models`, `chat`, `command`). They are same-origin only: a `GET` may omit `Origin` and `Referer` when `Host` is loopback, while every `POST` needs a loopback-matching `Origin` or `Referer`. Anything else gets a 403 with no CORS headers.
+The same port serves the preview UI and `/api/` JSON routes (`tabs`, `status`, `sessions`, `models`, `chat`, `command`). They are same-origin only: a `GET` may omit `Origin` and `Referer` when `Host` is loopback, while every `POST` needs a loopback-matching `Origin` or `Referer`. Anything else gets a 403 with no CORS headers. `AGENT_BROWSER_STREAM_DISABLE_COMMAND=1` in the daemon's environment turns off `/api/command` (404 even with the token); the other routes stay behind the token. The daemon reads it when it starts, not from `stream enable`, so `agent-browser close` a running session before setting it.
 
 ## Messages from the server
 
@@ -68,8 +77,9 @@ Every message is JSON text with a `type` field.
 - `tabs`: the current tab list, sent on connect when tabs are known and on change.
 - `url`: on Chrome, full-document, History API, and fragment navigation in the active tab's main frame. Child-frame and background-tab navigation is ignored.
 - `console`: console events.
+- `action`: on Chrome and Lightpanda (whose layout, and so `box`, is approximate), sent just before the agent acts on the page, as `{"type":"action","kind":"click","box":{"x":140,"y":100,"width":120,"height":50},"timestamp":1785038682238}`. `kind` is `click`, `type`, `key`, `scroll`, `read` (a snapshot), `hover`, `select`, or `drag` (two messages, source then destination). `box` is in CSS pixels of the page's viewport, the same space as `input_mouse`: `x * pageScaleFactor / deviceWidth`, from the latest frame's `metadata`, is its fraction of the frame width (`deviceHeight` for `y`; sizes scale the same way), and an `input_mouse` point is the inverse. It can be off inside a same-origin iframe under CSS `zoom`. A point has zero size, and `null` means nothing has focus or the target could not be measured. It never carries the text, key, value, or selector. The action can still fail after it (`select`, `scroll`, and `snapshot` can be announced and then refuse the target), and input from stream clients is not announced.
 
-Status, tabs, url, and console travel on an ordered channel: they are delivered in order and are never replaced by a newer message the way frames are. They are not unconditionally durable. A client that falls far enough behind can lag out of that channel and lose messages it never saw, so treat console output as a live feed, not an audit log.
+Status, tabs, url, console, and action travel on an ordered channel: they are delivered in order and are never replaced by a newer message the way frames are. They are not unconditionally durable. A client that falls far enough behind can lag out of that channel and lose messages it never saw, so treat console output as a live feed, not an audit log.
 
 ## Messages from the client
 
@@ -98,7 +108,7 @@ Push pacing (the default) stops there, and the transport underneath is still ord
 
 Ack pacing closes that gap. Send `{"type":"config","pacing":"ack"}` and the server keeps at most one frame in flight, waiting for `{"type":"ack","seq":N}` before sending the next. Every frame carries a monotonic `seq`; echo the one you finished rendering. Frames produced while an ack is outstanding replace each other and never reach the socket, so a client that stalls for ten seconds and resumes gets the current page, not ten seconds of history.
 
-Under ack pacing one frame is in flight at a time, so the rate is one frame per transfer plus one acknowledgement round trip. Both the link's bandwidth and its latency bound it, and a link whose bandwidth-delay product exceeds a single frame goes underused. Ack pacing bounds one hop. With a proxy in the path, forward the renderer's acks; acks generated on receipt leave frames queued on the far side. Acks are cumulative, so acknowledging a newer id covers any older one. A client that opts in and then stops acking simply stops receiving frames; status, tabs, url, and console keep flowing.
+Under ack pacing one frame is in flight at a time, so the rate is one frame per transfer plus one acknowledgement round trip. Both the link's bandwidth and its latency bound it, and a link whose bandwidth-delay product exceeds a single frame goes underused. Ack pacing bounds one hop. With a proxy in the path, forward the renderer's acks; acks generated on receipt leave frames queued on the far side. Acks are cumulative, so acknowledging a newer id covers any older one. A client that opts in and then stops acking simply stops receiving frames; status, tabs, url, console, and action messages keep flowing.
 
 The two settings compose: `pacing` bounds how much is in flight, `maxFps` bounds the rate. A constrained preview usually wants both.
 

@@ -1097,7 +1097,16 @@ fn cleanup_restore_state_files(restore_key: &str) {
     }
 }
 
+/// Fork: WebSocket request to the runtime stream on `port`, with its token.
+fn stream_ws_request(port: u64) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+    let token = crate::native::stream::token::token_written_for(port);
+    crate::native::stream::token::ws_request(port as u16, "", Some(&token))
+}
+
 async fn send_raw_http_request(port: u64, request: &str) -> String {
+    // Fork: every request to the stream port carries its token.
+    let token = crate::native::stream::token::token_written_for(port);
+    let request = request.replacen("\r\n", &format!("\r\nAuthorization: Bearer {token}\r\n"), 1);
     let mut stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
         .await
         .expect("HTTP client should connect to stream server");
@@ -1517,10 +1526,10 @@ async fn e2e_lightpanda_auto_launch_can_open_page() {
 }
 
 /// Turns human mode off when a test ends, even when it fails.
-struct HumanModeGuard;
+pub(super) struct HumanModeGuard;
 
 impl HumanModeGuard {
-    fn on() -> Self {
+    pub(super) fn on() -> Self {
         super::human::set_enabled(true);
         HumanModeGuard
     }
@@ -2767,7 +2776,7 @@ async fn e2e_runtime_stream_enable_before_launch_attaches_and_disables() {
         "runtime enable should create .stream metadata"
     );
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+    let (mut ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
         .await
         .expect("websocket client should connect to runtime stream");
 
@@ -18863,7 +18872,7 @@ async fn expect_no_forbidden_stream_url(
 }
 
 async fn seeded_stream_tabs(port: u64, iteration: usize) -> Vec<Value> {
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+    let (mut ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
         .await
         .expect("stress probe should connect to runtime stream");
     loop {
@@ -18927,7 +18936,7 @@ async fn e2e_stream_url_tracks_active_main_frame_navigation_categories() {
     .await;
     assert_success(&resp);
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+    let (mut ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
         .await
         .expect("websocket client should connect to runtime stream");
     wait_for_stream_navigation_ready(&mut ws).await;
@@ -19149,7 +19158,7 @@ async fn e2e_lightpanda_stream_url_tracks_active_full_navigation() {
     .await;
     assert_success(&resp);
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+    let (mut ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
         .await
         .expect("Lightpanda stream client should connect");
     while tokio::time::timeout(tokio::time::Duration::from_millis(100), ws.next())
@@ -19295,7 +19304,7 @@ async fn e2e_stream_url_survives_real_world_navigation_stress() {
             .client,
     );
 
-    let (fast_ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+    let (fast_ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
         .await
         .expect("stress collector should connect to runtime stream");
     let (message_tx, mut messages) = tokio::sync::mpsc::unbounded_channel::<Value>();
@@ -19317,7 +19326,7 @@ async fn e2e_stream_url_survives_real_world_navigation_stress() {
     });
     wait_for_active_stream_tab(&mut messages, "t2", 0).await;
 
-    let (mut slow_ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+    let (mut slow_ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
         .await
         .expect("slow stress client should connect to runtime stream");
 
@@ -19453,10 +19462,9 @@ async fn e2e_stream_url_survives_real_world_navigation_stress() {
 
         if iteration % 7 == 6 {
             drop(slow_ws);
-            let (replacement, _) =
-                tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
-                    .await
-                    .expect("replacement slow stress client should connect");
+            let (replacement, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
+                .await
+                .expect("replacement slow stress client should connect");
             slow_ws = replacement;
         }
 
@@ -19520,7 +19528,7 @@ async fn e2e_stream_frame_metadata_respects_custom_viewport() {
     assert_success(&resp);
 
     // Connect a WebSocket client
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+    let (mut ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
         .await
         .expect("websocket client should connect to runtime stream");
 
@@ -19634,7 +19642,7 @@ async fn e2e_stream_frame_metadata_matches_real_page_size() {
     .await;
     assert_success(&resp);
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+    let (mut ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
         .await
         .expect("websocket client should connect to runtime stream");
 
@@ -19745,7 +19753,7 @@ async fn e2e_stream_mouse_drag_and_contextmenu() {
     .await;
     assert_success(&resp);
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+    let (mut ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
         .await
         .expect("websocket client should connect to runtime stream");
 
@@ -19842,7 +19850,7 @@ async fn e2e_stream_self_closed_tab_resyncs_stream() {
     .await;
     assert_success(&resp);
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+    let (mut ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
         .await
         .expect("websocket client should connect to runtime stream");
 
@@ -19983,7 +19991,7 @@ async fn e2e_stream_click_is_not_queued_behind_a_mouse_sweep() {
 
     use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::Message;
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+    let (mut ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
         .await
         .expect("websocket client should connect to runtime stream");
     let _ = tokio::time::timeout(tokio::time::Duration::from_secs(5), ws.next()).await;
@@ -20096,7 +20104,7 @@ async fn e2e_stream_keyboard_commands_and_clipboard_bridge() {
     assert_success(&resp);
     let port = get_data(&resp)["port"].as_u64().unwrap();
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+    let (mut ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
         .await
         .expect("ws connect");
 
@@ -30663,9 +30671,13 @@ async fn e2e_firefox_stream_tabs_follow_tab_commands() {
     state.stream_client = Some(client_slot);
     state.stream_server = Some(Arc::clone(&server));
     launch_firefox(&mut state, json!({})).await;
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}", server.port()))
-        .await
-        .unwrap();
+    let (mut ws, _) = tokio_tungstenite::connect_async(crate::native::stream::token::ws_request(
+        server.port(),
+        "",
+        Some(server.token()),
+    ))
+    .await
+    .unwrap();
     let tabs = next_tabs(&mut ws, Value::is_array).await;
     assert_eq!(tabs.as_array().unwrap().len(), 1);
     assert_eq!(tabs[0]["tabId"], "t1");

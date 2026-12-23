@@ -422,6 +422,14 @@ pub async fn scroll(
                 &state.iframe_sessions,
             )
             .await?;
+            super::action_event::emit_point(
+                &client,
+                &page_session,
+                &session,
+                &state.iframe_sessions,
+                (x, y),
+            )
+            .await;
             (x, y, session, offset)
         }
         None => {

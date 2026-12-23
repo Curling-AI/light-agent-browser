@@ -92,7 +92,7 @@ async fn write_http_response_no_cors(
     write_http_response_inner(stream, status, content_type, body).await;
 }
 
-async fn write_json_error_response_no_cors(
+pub(super) async fn write_json_error_response_no_cors(
     stream: &mut tokio::net::TcpStream,
     status: &'static str,
     error: &str,
@@ -107,7 +107,7 @@ async fn write_json_error_response_no_cors(
     .await;
 }
 
-fn parse_request_method_and_path(request: &str) -> (&str, &str) {
+pub(super) fn parse_request_method_and_path(request: &str) -> (&str, &str) {
     let first_line = request.lines().next().unwrap_or("");
     let method = first_line.split_whitespace().next().unwrap_or("GET");
     let path = first_line.split_whitespace().nth(1).unwrap_or("/");
@@ -213,7 +213,7 @@ fn access_token_matches(request: &str) -> bool {
     })
 }
 
-fn constant_time_eq(expected: &str, provided: &str) -> bool {
+pub(super) fn constant_time_eq(expected: &str, provided: &str) -> bool {
     if expected.len() != provided.len() {
         return false;
     }
@@ -415,8 +415,11 @@ async fn proxy_session_http_route(
         SessionProxyEndpoint::Status => "/api/status",
         SessionProxyEndpoint::Stream => unreachable!("stream routes use the WebSocket proxy"),
     };
+    let authorization = super::token::token_for_port(port)
+        .map(|token| format!("Authorization: Bearer {token}\r\n"))
+        .unwrap_or_default();
     let request = format!(
-        "GET {upstream_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        "GET {upstream_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{authorization}Connection: close\r\n\r\n"
     );
 
     tokio::time::timeout(PROXY_TIMEOUT, async {
@@ -462,8 +465,9 @@ async fn proxy_session_http_route(
 
 /// Bridge a dashboard-origin WebSocket upgrade to the loopback session stream.
 async fn proxy_session_stream(mut stream: tokio::net::TcpStream, port: u16) {
-    let upstream_url = format!("ws://127.0.0.1:{port}");
-    let (upstream_ws, _) = match tokio_tungstenite::connect_async(&upstream_url).await {
+    let token = super::token::token_for_port(port);
+    let upstream = super::token::ws_request(port, "", token.as_deref());
+    let (upstream_ws, _) = match tokio_tungstenite::connect_async(upstream).await {
         Ok(ws) => ws,
         Err(error) => {
             write_json_error_response_no_cors(
@@ -1560,6 +1564,60 @@ mod tests {
         assert!(sessions_json_has_active_port("{", 9222).is_err());
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn proxied_stream_upgrade_carries_the_session_stream_token() {
+        let guard = EnvGuard::new(&["AGENT_BROWSER_SOCKET_DIR", "XDG_RUNTIME_DIR"]);
+        let socket_dir = tempfile::tempdir().unwrap();
+        guard.set(
+            "AGENT_BROWSER_SOCKET_DIR",
+            socket_dir.path().to_str().unwrap(),
+        );
+        guard.remove("XDG_RUNTIME_DIR");
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = upstream.local_addr().unwrap().port();
+        std::fs::write(socket_dir.path().join("s.stream"), port.to_string()).unwrap();
+        std::fs::write(
+            socket_dir.path().join("s.pid"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+        std::fs::write(socket_dir.path().join("s.stream-token"), "tok\n").unwrap();
+
+        // Captures the upgrade and closes, so the proxy answers the client with 502.
+        let upstream_request = tokio::spawn(async move {
+            let (mut stream, _) = upstream.accept().await.unwrap();
+            let mut request = vec![0u8; 4096];
+            let read = stream.read(&mut request).await.unwrap();
+            String::from_utf8_lossy(&request[..read]).to_string()
+        });
+
+        let request = format!(
+            "GET /api/session/{port}/stream HTTP/1.1\r\nHost: localhost:4848\r\nOrigin: http://localhost:4848\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        );
+        // The proxy's 502 to the client is not read: it closes with the
+        // request unread, so the client may only see a reset.
+        let dashboard = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = dashboard.local_addr().unwrap();
+        let handler = tokio::spawn(async move {
+            let (stream, _) = dashboard.accept().await.unwrap();
+            handle_dashboard_connection(stream).await;
+        });
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
+
+        let request = tokio::time::timeout(std::time::Duration::from_secs(5), upstream_request)
+            .await
+            .expect("the proxy never connected upstream")
+            .unwrap()
+            .to_ascii_lowercase();
+        handler.await.unwrap();
+        assert!(
+            request.contains("\r\nauthorization: bearer tok\r\n"),
+            "upstream upgrade did not carry the stream token: {request}"
+        );
+    }
+
     #[test]
     fn test_parse_upstream_http_response() {
         let response = b"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\n\r\n{\"ok\":true}";
@@ -1595,6 +1653,7 @@ mod tests {
             std::process::id().to_string(),
         )
         .unwrap();
+        std::fs::write(socket_dir.path().join("s.stream-token"), "tok\n").unwrap();
 
         let upstream_request = tokio::spawn(async move {
             let (mut stream, _) = upstream.accept().await.unwrap();
@@ -1625,6 +1684,10 @@ mod tests {
         assert!(
             request.contains(&format!("Host: 127.0.0.1:{port}")),
             "upstream request did not carry a loopback Host: {request}"
+        );
+        assert!(
+            request.contains("\r\nAuthorization: Bearer tok\r\n"),
+            "upstream request did not carry the stream token: {request}"
         );
         assert!(
             !request.to_ascii_lowercase().contains("\r\norigin:"),
