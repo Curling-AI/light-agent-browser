@@ -30,7 +30,7 @@ These variables set the default frame encoding. The daemon reads them once, at s
 | Variable | Default | Notes |
 |---|---|---|
 | `AGENT_BROWSER_STREAM_QUALITY` | `80` | 0 to 100, clamped |
-| `AGENT_BROWSER_STREAM_MAX_WIDTH` | the viewport | caps the frame, does not resize the page |
+| `AGENT_BROWSER_STREAM_MAX_WIDTH` | the viewport | caps the frame of clients that set none, does not resize the page |
 | `AGENT_BROWSER_STREAM_MAX_HEIGHT` | the viewport | same |
 
 The live stream requests jpeg, since a `frame` message carries no format field. While an explicit `screencast_start` runs, clients receive its frames, so a client can still see the format change mid-stream; sniff the bytes rather than assuming. Measured on a busy page at 1280x720: quality 80 gives ~54 KB per frame, quality 20 gives ~25 KB, and quality 20 at 640x360 gives ~9 KB. An unusable value leaves the default.

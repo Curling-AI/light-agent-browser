@@ -6513,9 +6513,9 @@ Environment:
   AGENT_BROWSER_STATE_EXPIRE_DAYS Auto-delete saved states older than N days (default: 30)
   AGENT_BROWSER_ENCRYPTION_KEY   64-char hex key for AES-256-GCM session encryption
   AGENT_BROWSER_STREAM_PORT      Override WebSocket streaming port (default: OS-assigned)
-  AGENT_BROWSER_STREAM_QUALITY   JPEG quality 0-100 (default: 80)
-  AGENT_BROWSER_STREAM_MAX_WIDTH  Cap frame width in pixels (default: the viewport)
-  AGENT_BROWSER_STREAM_MAX_HEIGHT Cap frame height in pixels (default: the viewport)
+  AGENT_BROWSER_STREAM_QUALITY   JPEG quality 0-100 for clients that set none (default: 80)
+  AGENT_BROWSER_STREAM_MAX_WIDTH  Frame width cap for clients that set none (default: the viewport)
+  AGENT_BROWSER_STREAM_MAX_HEIGHT Frame height cap for clients that set none (default: the viewport)
   AGENT_BROWSER_STREAM_DISABLE_COMMAND
                                  Turn off /api/command on the stream port (1, true, yes, on); read when the daemon starts
   AGENT_BROWSER_DASHBOARD_ALLOWED_ORIGINS
