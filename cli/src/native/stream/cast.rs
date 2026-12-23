@@ -7,17 +7,22 @@
 //! repeated. A started screencast sends the current page first, so a change that
 //! falls in a pause still arrives. If that frame equals the last one, the page is
 //! still and the screencast stays on, waiting for the next change.
+//!
+//! The clients also set the encoding. It changes only by a stop and a start, and
+//! frames in the old encoding are dropped between the two.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::{broadcast, Mutex};
 use tokio::time::Instant;
 
 use super::cdp_loop::preserve_queued_non_frame_events;
+use super::websocket::ClientConfig;
+use super::ScreencastConfig;
 use crate::native::cdp::client::CdpClient;
 use crate::native::cdp::types::CdpEvent;
 
@@ -34,21 +39,31 @@ const NO_FRAME: Duration = Duration::from_secs(5);
 /// What the stream clients want from the screencast.
 #[derive(Default)]
 pub(crate) struct CastDemands {
-    /// One `maxFps` per connection. The connection owns it, so an aborted one
-    /// withdraws its demand too.
-    clients: std::sync::Mutex<Vec<Weak<AtomicU32>>>,
+    /// One per connection. The connection owns it, so an aborted one withdraws
+    /// its demand too.
+    clients: std::sync::Mutex<Vec<Weak<Demand>>>,
     /// An explicit `screencast_start` owns the capture, with its own format and
     /// size, until the CDP loop starts one again.
     pub(super) explicit: AtomicBool,
 }
 
+type Demand = std::sync::Mutex<ClientConfig>;
+
 impl CastDemands {
-    pub(super) fn register(&self, max_fps: u32) -> Arc<AtomicU32> {
-        let demand = Arc::new(AtomicU32::new(max_fps));
+    pub(super) fn register(&self, config: ClientConfig) -> Arc<Demand> {
+        let demand = Arc::new(Demand::new(config));
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         clients.retain(|client| client.strong_count() > 0);
         clients.push(Arc::downgrade(&demand));
         demand
+    }
+
+    fn configs(&self) -> Vec<ClientConfig> {
+        let clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        let demands = clients.iter().filter_map(Weak::upgrade);
+        demands
+            .map(|demand| *demand.lock().unwrap_or_else(|e| e.into_inner()))
+            .collect()
     }
 
     /// The rate that satisfies every client, or `None` to never pause.
@@ -56,14 +71,31 @@ impl CastDemands {
         if self.explicit.load(Ordering::SeqCst) {
             return None;
         }
-        let clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        let caps = clients.iter().filter_map(Weak::upgrade);
-        caps.map(|cap| match cap.load(Ordering::SeqCst) {
+        let configs = self.configs().into_iter();
+        let caps = configs.map(|config| match config.max_fps {
             0 => u32::MAX,
             fps => fps,
+        });
+        caps.max().filter(|fps| *fps <= MAX_PAUSED_FPS)
+    }
+
+    /// The start parameters that satisfy every client. One that asks for nothing
+    /// counts as asking for the daemon's encoding, so nobody else can lower it.
+    pub(super) fn params(&self, daemon: &ScreencastConfig, vw: u32, vh: u32) -> Value {
+        let mut configs = self.configs();
+        if configs.is_empty() {
+            configs.push(ClientConfig::default());
+        }
+        let quality = configs.iter().map(|c| c.quality.unwrap_or(daemon.quality));
+        let width = configs.iter().map(|c| c.max_width.or(daemon.max_width));
+        let height = configs.iter().map(|c| c.max_height.or(daemon.max_height));
+        json!({
+            "format": "jpeg",
+            "quality": quality.max(),
+            "maxWidth": width.map(|width| width.unwrap_or(vw)).max(),
+            "maxHeight": height.map(|height| height.unwrap_or(vh)).max(),
+            "everyNthFrame": 1,
         })
-        .max()
-        .filter(|fps| *fps <= MAX_PAUSED_FPS)
     }
 }
 
@@ -144,6 +176,16 @@ impl Pacer {
         self.due = Some(Instant::now() + REFUSED);
     }
 
+    /// Restarts the capture when the clients' demands change its encoding.
+    pub(super) fn update(&mut self, params: Value) {
+        if self.params != params {
+            self.params = params;
+            // Counts as running, so that `resume` drops the old encoding's frames.
+            self.paused = false;
+            self.due = Some(Instant::now());
+        }
+    }
+
     /// Sends the pending start now: the clients changed what they want, or a new
     /// page may have replaced the one Chrome refused to capture.
     pub(super) fn hurry(&mut self) {
@@ -152,9 +194,12 @@ impl Pacer {
         }
     }
 
-    /// Resolves when `resume` has work to do.
+    /// Resolves when `resume` has work to do. At once if it is late: the timer
+    /// rounds up to the next millisecond, and an old frame that arrives before
+    /// that would cancel the start that `update` asks for.
     pub(super) async fn due(&self) {
         match self.due {
+            Some(due) if due <= Instant::now() => {}
             Some(due) => tokio::time::sleep_until(due).await,
             None => std::future::pending().await,
         }
@@ -204,17 +249,50 @@ mod tests {
     #[test]
     fn test_most_demanding_client_sets_the_rate() {
         let demands = CastDemands::default();
+        let capped = |max_fps| ClientConfig {
+            max_fps,
+            ..Default::default()
+        };
         assert_eq!(demands.fps(), None);
-        let _slow = demands.register(5);
-        let fast = demands.register(15);
+        let _slow = demands.register(capped(5));
+        let fast = demands.register(capped(15));
         assert_eq!(demands.fps(), Some(15));
-        let uncapped = demands.register(0);
+        let uncapped = demands.register(capped(0));
         assert_eq!(demands.fps(), None);
         drop(uncapped);
         assert_eq!(demands.fps(), Some(15));
-        fast.store(31, Ordering::SeqCst);
+        *fast.lock().unwrap() = capped(31);
         assert_eq!(demands.fps(), None);
         drop(fast);
         assert_eq!(demands.fps(), Some(5));
+    }
+
+    #[test]
+    fn test_most_demanding_client_sets_each_encoding_field() {
+        let demands = CastDemands::default();
+        let daemon = ScreencastConfig {
+            quality: 60,
+            max_width: Some(800),
+            max_height: None,
+        };
+        let encoding = || {
+            let params = demands.params(&daemon, 1280, 720);
+            ["quality", "maxWidth", "maxHeight"].map(|field| params[field].as_u64().unwrap())
+        };
+        let asking = |quality, width, height| ClientConfig {
+            quality: Some(quality),
+            max_width: Some(width),
+            max_height: Some(height),
+            ..Default::default()
+        };
+        assert_eq!(encoding(), [60, 800, 720]);
+        let _wide = demands.register(asking(10, 640, 90));
+        let _tall = demands.register(asking(30, 160, 360));
+        assert_eq!(encoding(), [30, 640, 360]);
+        let silent = demands.register(ClientConfig::default());
+        assert_eq!(encoding(), [60, 800, 720]);
+        drop(silent);
+        let _above = demands.register(asking(90, 1920, 1080));
+        assert_eq!(encoding(), [90, 1920, 1080]);
     }
 }

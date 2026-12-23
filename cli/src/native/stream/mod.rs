@@ -77,24 +77,27 @@ impl ScreencastConfig {
     /// stream that silently stops is worse than one that ignores a typo.
     fn parse(quality: Option<&str>, max_width: Option<&str>, max_height: Option<&str>) -> Self {
         let d = Self::default();
-        // CDP types these as signed, so a value past i32::MAX makes it reject
-        // the whole command. The caller discards that error, so the stream
-        // would stop with no frames and no signal.
-        let dimension = |v: Option<&str>| {
-            v.and_then(|s| s.trim().parse::<u32>().ok())
-                .filter(|n| *n > 0 && *n <= i32::MAX as u32)
-        };
         Self {
-            // Clamped, since CDP accepts an out-of-range quality and ignores it,
-            // which reads as "the setting does nothing".
-            quality: quality
-                .and_then(|s| s.trim().parse::<i32>().ok())
-                .map(|q| q.clamp(0, 100))
-                .unwrap_or(d.quality),
-            max_width: dimension(max_width),
-            max_height: dimension(max_height),
+            quality: quality.and_then(parse_quality).unwrap_or(d.quality),
+            max_width: max_width.and_then(parse_dimension),
+            max_height: max_height.and_then(parse_dimension),
         }
     }
+}
+
+/// Clamped, since CDP accepts an out-of-range quality and ignores it, which
+/// reads as "the setting does nothing".
+fn parse_quality(value: &str) -> Option<i32> {
+    let quality = value.trim().parse::<i32>().ok()?;
+    Some(quality.clamp(0, 100))
+}
+
+/// CDP types dimensions as signed, so a value past i32::MAX makes it reject the
+/// whole command. The caller discards that error, so the stream would stop with
+/// no frames and no signal.
+fn parse_dimension(value: &str) -> Option<u32> {
+    let dimension = value.trim().parse::<u32>().ok()?;
+    (dimension > 0 && dimension <= i32::MAX as u32).then_some(dimension)
 }
 
 /// Invariant: frame ids are process-wide, never per server. A per-server
