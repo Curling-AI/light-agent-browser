@@ -5492,7 +5492,9 @@ Notes:
     connected. With no clients, the server ends an explicit screencast right away,
     so run 'stream disable' first. 'screencast_stop' fails with 'No screencast
     active' when no explicit screencast runs, and never ends the capture that
-    feeds the clients.
+    feeds the clients. On Obscura the stream captures nothing by itself:
+    'screencast_start' works next to clients, they receive its frames, and it
+    ends with 'screencast_stop' or when the active tab changes.
   - Streaming is always enabled. Set AGENT_BROWSER_STREAM_PORT to bind to a
     specific port instead of the default OS-assigned port. If that port is
     taken when the daemon starts, it binds an OS-assigned one instead.

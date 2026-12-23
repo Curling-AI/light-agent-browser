@@ -26948,6 +26948,33 @@ pub(crate) mod tests {
         server.shutdown().await;
     }
 
+    /// The stream captures only Chrome by itself.
+    #[tokio::test]
+    async fn an_explicit_screencast_feeds_the_viewers_of_obscura() {
+        let (client, calls) = mock_cdp(|_| Ok(json!({}))).await;
+        let (_env, mut state, server) = screencast_state(client).await;
+        state.engine = "obscura".to_string();
+        state.update_stream_client().await;
+        let _viewer = watch_stream(&server).await;
+        let connected = async {
+            while !server.has_clients().await {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let limit = std::time::Duration::from_secs(5);
+        let connected = tokio::time::timeout(limit, connected).await;
+        connected.expect("the viewer did not connect");
+        let start = json!({});
+        handle_screencast_start(&start, &mut state).await.unwrap();
+        state.update_stream_client().await;
+        let again = handle_screencast_start(&start, &mut state).await;
+        assert_eq!(again.unwrap_err(), "Screencast already active");
+        expect_last_cast(&calls, "Page.startScreencast").await;
+        handle_screencast_stop(&mut state).await.unwrap();
+        expect_last_cast(&calls, "Page.stopScreencast").await;
+        server.shutdown().await;
+    }
+
     /// The viewer connects while Chrome still answers the explicit start.
     #[tokio::test]
     async fn a_viewer_takes_over_from_a_screencast_start_in_flight() {
