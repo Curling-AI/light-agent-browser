@@ -3531,19 +3531,25 @@ response, console message, request log and HAR, and in the titles and addresses 
 the stream's tab and URL messages, also URL- and JSON-encoded. A value is not
 found if it has fewer than four characters without its line breaks, if its
 non-ASCII characters are URL-encoded in anything but UTF-8 or windows-1252, or
-where a title or an address changed its tabs or spaces, also around a line break:
-a title makes a run of them one space, and an address drops tabs. It is also not
-found where a page echoes it and HTML escapes one of its characters: get html
-returns &, < and > as &amp;, &lt; and &gt;, and " as &quot; in an attribute. Nor is
-it found where a server's JSON writes one of its characters another way, such as &
-as \u0026, " as \u0022, or / as \/, or in a body kept as base64, as a HAR does with
-binary content. A value that the page itself changed is not found either, such as one cut
-by the field's maxlength, reformatted, or URL-encoded twice.
+where its tabs or spaces changed, also around a line break: a title, get text and
+snapshot make a run of them one space, and an address drops tabs. CSS text-transform
+hides it in the same way, because get text and snapshot return the changed letter
+case. It is also not found where a page echoes it and HTML escapes one of its
+characters: get html returns &, < and > as &amp;, &lt; and &gt;, and " as &quot; in an
+attribute. Nor is it found where a server's JSON writes one of its characters another
+way, such as & as \u0026, " as \u0022, or / as \/, in a JSON number or an object key,
+such as console.log(Number(cpf)) read with console --json, or in a body kept as
+base64, as a HAR does with binary content. A value that the page itself changed is
+not found either, such as one cut by the field's maxlength, reformatted, or
+URL-encoded twice. flow save does not search the requests it writes, so a flow file
+can carry the value in plain text.
 The stream's result, console and page_error messages still carry the value as it
 is, and a clipboard message still carries part of it if only that part was
 selected. The daemon keeps the value only in memory and forgets it when the tab it
 was filled in closes, when the session closes, or when the daemon restarts.
-Another tab that still has it in its address shows it again. MCP has no sealed fill.
+Another tab that still has it in its address shows it again. So does what was captured
+before, such as a request body in network requests or in a HAR saved later, because
+the value is replaced only on read. MCP has no sealed fill.
 Chrome without --profile opens its pages off the record, so it writes nothing a page
 sends to its temporary profile on disk. With --profile or --extension it writes form
 values to the profile, sealed or not, except forms with a password field.
