@@ -551,7 +551,7 @@ Only a Bright Data Browser API session (`-p brightdata`) has the solver; any oth
 ## Live Streaming
 
 ```bash
-agent-browser stream status --json    # Enabled state, port, client count
+agent-browser stream status --json    # enabled, port, connected (the browser, not viewers), screencasting
 agent-browser stream enable           # Start the WebSocket stream server
 agent-browser stream enable --port 9223
 agent-browser stream disable          # Stop it
