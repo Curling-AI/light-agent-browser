@@ -3535,9 +3535,9 @@ where a title or an address changed its tabs or spaces, also around a line break
 a title makes a run of them one space, and an address drops tabs. It is also not
 found where a page echoes it and HTML escapes one of its characters: get html
 returns &, < and > as &amp;, &lt; and &gt;, and " as &quot; in an attribute. Nor is
-it found where a server's JSON escapes a character that does not need it, such as
-& as \u0026 or / as \/, or in a body kept as base64, as a HAR does with binary
-content. A value that the page itself changed is not found either, such as one cut
+it found where a server's JSON writes one of its characters another way, such as &
+as \u0026, " as \u0022, or / as \/, or in a body kept as base64, as a HAR does with
+binary content. A value that the page itself changed is not found either, such as one cut
 by the field's maxlength, reformatted, or URL-encoded twice.
 The stream's result, console and page_error messages still carry the value as it
 is, and a clipboard message still carries part of it if only that part was
