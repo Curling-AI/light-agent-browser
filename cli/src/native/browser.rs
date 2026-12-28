@@ -209,7 +209,10 @@ pub(crate) fn should_track_target(target: &TargetInfo) -> bool {
 
 fn update_page_target_info_in_pages(pages: &mut [PageInfo], target: &TargetInfo) -> bool {
     if let Some(page) = pages.iter_mut().find(|p| p.target_id == target.target_id) {
-        page.url = target.url.clone();
+        // Fork: a page that sets `location.href` and then blocks has an empty one.
+        if !target.url.is_empty() {
+            page.url = target.url.clone();
+        }
         page.title = target.title.clone();
         page.target_type = target.target_type.clone();
         return true;
@@ -1057,7 +1060,6 @@ pub(crate) async fn kill_shared_process(
 }
 
 impl BrowserManager {
-    #[cfg(test)]
     pub(super) fn owns_obscura_process(&self) -> bool {
         matches!(
             self.browser_process.as_ref(),

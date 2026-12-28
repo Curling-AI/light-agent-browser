@@ -19930,6 +19930,168 @@ async fn e2e_stream_self_closed_tab_resyncs_stream() {
     let _ = std::fs::remove_dir_all(&socket_dir);
 }
 
+type StreamClient =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Ticks the daemon as its accept loop does, sending no command, until a `tabs`
+/// message satisfies `matches`.
+async fn tick_until_tabs(
+    state: &Arc<tokio::sync::Mutex<DaemonState>>,
+    ws: &mut StreamClient,
+    what: &str,
+    matches: impl Fn(&[Value]) -> bool,
+) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
+    let found = async {
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    super::daemon::spawn_background_tick_if_idle(state.clone(), 0);
+                }
+                message = ws.next() => {
+                    let message = message.expect("stream ended").expect("stream failed");
+                    let message: Value =
+                        serde_json::from_str(message.to_text().unwrap()).unwrap_or_default();
+                    if message["type"] == "tabs" && matches(message["tabs"].as_array().unwrap()) {
+                        return;
+                    }
+                }
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), found)
+        .await
+        .unwrap_or_else(|_| panic!("no matching `tabs` message: {what}"));
+}
+
+/// Runs `script` in the active page without a daemon command, which would send
+/// its own `tabs`.
+async fn run_in_page(state: &Arc<tokio::sync::Mutex<DaemonState>>, script: &str) {
+    let state = state.lock().await;
+    let browser = state.browser.as_ref().unwrap();
+    browser
+        .client
+        .send_command(
+            "Runtime.evaluate",
+            Some(json!({ "expression": script })),
+            Some(browser.active_session_id().unwrap()),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn e2e_stream_tabs_follow_the_page_between_commands() {
+    let (guard, _dir) = binding_test_env();
+    guard.set("AGENT_BROWSER_SESSION", "e2e-stream-live-tabs");
+    let (page, server) = start_raw_http_server(html_response(
+        "<!doctype html><title>loading</title><script>document.title = `at ${location.pathname}`</script>",
+    ))
+    .await;
+
+    let state = Arc::new(tokio::sync::Mutex::new(DaemonState::new()));
+    let resp = execute_command(
+        &json!({ "id": "1", "action": "stream_enable", "port": 0 }),
+        &mut *state.lock().await,
+    )
+    .await;
+    assert_success(&resp);
+    let port = get_data(&resp)["port"].as_u64().unwrap();
+    let (mut ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
+        .await
+        .expect("websocket client should connect to runtime stream");
+
+    let resp = execute_command(
+        &json!({ "id": "2", "action": "navigate", "url": format!("{page}/opener") }),
+        &mut *state.lock().await,
+    )
+    .await;
+    assert_success(&resp);
+
+    let tab_is = |tab: &Value, path: &str, title: &str| {
+        tab["url"] == format!("{page}{path}") && tab["title"] == title
+    };
+    run_in_page(&state, "window.popup = window.open('/popup')").await;
+    tick_until_tabs(&state, &mut ws, "popup opened", |tabs| {
+        tabs.len() == 2 && tab_is(&tabs[1], "/popup", "at /popup")
+    })
+    .await;
+    run_in_page(&state, "popup.location = '/moved'").await;
+    tick_until_tabs(&state, &mut ws, "popup navigated", |tabs| {
+        tabs.len() == 2 && tab_is(&tabs[1], "/moved", "at /moved")
+    })
+    .await;
+    run_in_page(&state, "document.title = 'renamed'").await;
+    tick_until_tabs(&state, &mut ws, "title changed", |tabs| {
+        tab_is(&tabs[0], "/opener", "renamed")
+    })
+    .await;
+
+    // Telling the stream about the popup did not use up the agent's notice.
+    let resp = execute_command(
+        &json!({ "id": "3", "action": "url" }),
+        &mut *state.lock().await,
+    )
+    .await;
+    assert_success(&resp);
+    assert_eq!(
+        resp["warning"],
+        "New tab t2 opened in the background. Switch to it with `tab t2`."
+    );
+    run_in_page(&state, "popup.close()").await;
+    tick_until_tabs(&state, &mut ws, "popup closed", |tabs| tabs.len() == 1).await;
+
+    let resp = execute_command(
+        &json!({ "id": "99", "action": "close" }),
+        &mut *state.lock().await,
+    )
+    .await;
+    assert_success(&resp);
+    server.abort();
+}
+
+/// Chrome titles a page that has no title with its address, decoded in part, so
+/// a form that puts the value in the address puts it in the title too.
+#[tokio::test]
+#[ignore]
+async fn e2e_stream_tabs_hide_a_sealed_value() {
+    let (guard, _dir) = binding_test_env();
+    guard.set("AGENT_BROWSER_SESSION", "e2e-stream-sealed-tabs");
+    let (page, server) = start_raw_http_server(html_response(
+        "<!doctype html><meta charset=utf-8><form action=/r><input id=pw name=p></form>",
+    ))
+    .await;
+    let state = Arc::new(tokio::sync::Mutex::new(DaemonState::new()));
+    let mut port = 0;
+    for cmd in [
+        json!({ "id": "1", "action": "stream_enable", "port": 0 }),
+        json!({ "id": "2", "action": "navigate", "url": format!("{page}/") }),
+        json!({ "id": "3", "action": "fill", "selector": "#pw", "value": "S3nhã a&b",
+            "sealed": true, "expectOrigin": page }),
+    ] {
+        let resp = execute_command(&cmd, &mut *state.lock().await).await;
+        assert_success(&resp);
+        port = get_data(&resp)["port"].as_u64().unwrap_or(port);
+    }
+    let hidden = |tabs: &[Value]| {
+        assert!(!json!(tabs).to_string().contains("S3nh"), "{tabs:?}");
+        ["title", "url"]
+            .iter()
+            .all(|key| tabs[0][key].as_str().unwrap().ends_with("/r?p=[sealed]"))
+    };
+    let (mut ws, _) = tokio_tungstenite::connect_async(stream_ws_request(port))
+        .await
+        .unwrap();
+    run_in_page(&state, "document.forms[0].submit()").await;
+    tick_until_tabs(&state, &mut ws, "form sent", hidden).await;
+    assert!(hidden(&seeded_stream_tabs(port, 0).await), "new client");
+
+    let close = json!({ "id": "99", "action": "close" });
+    assert_success(&execute_command(&close, &mut *state.lock().await).await);
+    server.abort();
+}
+
 // ---------------------------------------------------------------------------
 // Stream: a click is not queued behind a mouse sweep
 // ---------------------------------------------------------------------------
