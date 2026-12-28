@@ -3540,9 +3540,10 @@ value stays visible. For example, it is not found when:
   - it is a JSON number or an object key, such as console.log(Number(cpf)) read with
     console --json;
   - it is in a body kept as base64, as a HAR does with binary content;
-  - it is in the queryString of a HAR and the page's address is encoded in
-    windows-1252: the HAR decodes it as UTF-8 first, so the value stays there
-    without its accented letters;
+  - it has accented letters and the page is encoded in windows-1252: the queryString
+    of a HAR, and multipart/form-data and text/plain form bodies in a HAR and in
+    network requests, are decoded as UTF-8 before the search. They lose the accented
+    letters, sometimes with the letters next to them, and keep the rest;
   - the page or the command changed or cut it: the field's maxlength, a mask, CSS
     text-transform, URL-encoding twice, or the 48-character limit of snapshot hints;
   - it is in an image: if a page prints the value outside the sealed field, a
@@ -3557,7 +3558,8 @@ selected. The daemon keeps the value only in memory and forgets it when the tab 
 was filled in closes, when the session closes, or when the daemon restarts.
 Another tab that still has it in its address shows it again. So does what was captured
 before, such as a request body in network requests or in a HAR saved later, because
-the value is replaced only on read. MCP has no sealed fill.
+the value is replaced only on read. MCP has no sealed fill. The seal does not stop
+'agent-browser inspect': the DevTools console it opens can read the sealed field.
 Chrome without --profile opens its pages off the record, so it writes nothing a page
 sends to its temporary profile on disk. With --profile or --extension it writes form
 values to the profile, sealed or not, except forms with a password field.
