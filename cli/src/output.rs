@@ -3540,12 +3540,16 @@ value stays visible. For example, it is not found when:
   - it is a JSON number or an object key, such as console.log(Number(cpf)) read with
     console --json;
   - it is in a body kept as base64, as a HAR does with binary content;
+  - it is in the queryString of a HAR and the page's address is encoded in
+    windows-1252: the HAR decodes it as UTF-8 first, so the value stays there
+    without its accented letters;
   - the page or the command changed or cut it: the field's maxlength, a mask, CSS
     text-transform, URL-encoding twice, or the 48-character limit of snapshot hints;
   - it is in an image: if a page prints the value outside the sealed field, a
     screenshot, PDF, recording or stream frame shows it;
   - it is in a file other than a HAR: flow save, trace stop, profiler stop and state
-    save (also the automatic save on close) write what they captured without a search.
+    save write what they captured without a search. So does the automatic save of a
+    session with a restore key, on close and every 30 seconds by default.
     State files are encrypted only when AGENT_BROWSER_ENCRYPTION_KEY is set.
 The stream's result, console and page_error messages still carry the value as it
 is, and a clipboard message still carries part of it if only that part was
@@ -5539,14 +5543,15 @@ Notes:
   - 'screencast_start' and 'screencast_stop' still control explicit CDP
     screencasts. 'screencast_start' fails with 'Screencast already active'
     while any client is connected. With no clients, the server ends an explicit
-    screencast right away. To get frames, connect a stream client instead:
-    after 'stream disable' both commands succeed, but the daemon discards the
-    frames, and /api/command is gone with the server. 'screencast_stop' fails
-    with 'No screencast active' when no explicit screencast runs, and never
-    ends the capture that feeds the clients. On Obscura the stream captures
-    nothing by itself: 'screencast_start' works next to clients, they receive
-    its frames, and it ends with 'screencast_stop' or when the active tab
-    changes.
+    screencast right away. To get frames on Chrome, connect a stream client
+    instead. Lightpanda, the default engine, sends no frames and
+    'screencast_start' fails there, so use '--engine chrome'. On Chrome, after
+    'stream disable' both commands succeed, but the daemon discards the frames,
+    and /api/command is gone with the server. 'screencast_stop' fails with 'No
+    screencast active' when no explicit screencast runs, and never ends the
+    capture that feeds the clients. On Obscura the stream captures nothing by
+    itself: 'screencast_start' works next to clients, they receive its frames,
+    and it ends with 'screencast_stop' or when the active tab changes.
   - Streaming is always enabled. Set AGENT_BROWSER_STREAM_PORT to bind to a
     specific port instead of the default OS-assigned port. If that port is
     taken when the daemon starts, it binds an OS-assigned one instead.

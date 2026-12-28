@@ -725,7 +725,7 @@
       },
       {
         "from": "Use them when you want a screencast without the WebSocket runtime server.",
-        "to": "They return no frames: only a client connected to the stream receives them."
+        "to": "They return no frames. On Obscura, the clients connected to the stream receive them. On Chrome no client does, so connect a client instead of starting a screencast. Lightpanda does not support these commands."
       }
     ],
     "/webgpu": [

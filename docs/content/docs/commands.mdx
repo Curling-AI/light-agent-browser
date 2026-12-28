@@ -553,9 +553,10 @@ That replacement is a safety net, not a guarantee. It finds the value in text as
 - HTML or JSON writes one of its characters another way: `get html` returns `&` as `&amp;`, and a server's JSON may hold `&` as `\u0026`, `"` as `\u0022`, or `/` as `\/`.
 - It is a JSON number or an object key, such as `console.log(Number(cpf))` read with `console --json`.
 - It is in a body kept as base64, as a HAR does with binary content.
+- It is in the `queryString` of a HAR and the page's address is encoded in windows-1252: the HAR decodes it as UTF-8 first, so the value stays there without its accented letters.
 - The page or the command changed or cut it: the field's `maxlength`, a mask, CSS `text-transform`, URL-encoding twice, or the 48-character limit of the hints in `snapshot`.
 - It is in an image. If a page prints the value outside the sealed field, a screenshot, PDF, recording, or stream frame shows it.
-- It is in a file other than a HAR. `flow save`, `trace stop`, `profiler stop`, and `state save` (also the automatic save on close) write what they captured without a search. State files are encrypted only when `AGENT_BROWSER_ENCRYPTION_KEY` is set.
+- It is in a file other than a HAR. `flow save`, `trace stop`, `profiler stop`, and `state save` write what they captured without a search. So does the automatic save of a session with a restore key, on close and every 30 seconds by default while the browser is open. State files are encrypted only when `AGENT_BROWSER_ENCRYPTION_KEY` is set.
 
 The daemon keeps the value only in memory and forgets it when the tab it was filled in closes, when the session closes, or when the daemon restarts. Another tab that still has it in its address shows it again. So does what was captured before, such as a request body in `network requests` or in a HAR saved later, because the value is replaced only on read. The MCP server has no sealed fill, because the value must come from a trusted caller, never from a model's tool arguments. A script or CDP client that talks to the browser without going through the daemon is not stopped by the seal.
 
