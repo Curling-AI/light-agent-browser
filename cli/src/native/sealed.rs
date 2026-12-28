@@ -15,15 +15,17 @@
 //! - script on the page (`eval`, `wait --fn` and the like) is refused with the
 //!   code `sealed_page` until the main frame navigates;
 //! - screenshots and the renderer draw it masked;
-//! - every response the daemon gives, a HAR it writes and a value a flow
-//!   records have the value replaced, literally and in the URL and JSON
-//!   encodings a form submission or a log carries it in.
+//! - every response the daemon gives, a HAR it writes, a value a flow records,
+//!   the tabs and address the stream sends and what a stream client copies or
+//!   cuts have the value replaced, literally and in the URL and JSON encodings a
+//!   form submission or a log carries it in.
 //!
-//! The values live only in this process's memory, until their tab closes.
+//! The values live only in this process's memory, until the tab they were filled
+//! in closes or the session does.
 //! Hooks: `actions.rs` (`execute_command` gate and redaction, HAR, flow
-//! values), `snapshot.rs`, `render/mod.rs`, `element.rs` (password values),
-//! `commands.rs` (`get origin`, `fill --sealed`), `main.rs` (stdin),
-//! `output.rs`, `mcp.rs`.
+//! values), `stream/` (tab list, address and clipboard), `snapshot.rs`,
+//! `render/mod.rs`, `element.rs` (password values), `commands.rs` (`get origin`,
+//! `fill --sealed`), `main.rs` (stdin), `output.rs`, `mcp.rs`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -39,11 +41,13 @@ pub(crate) const FIELD_ORIGIN_ACTION: &str = "fieldorigin";
 /// The attribute a sealed field carries, which the renderer's serializer masks.
 pub(crate) const SEALED_ATTR: &str = "data-agent-browser-sealed";
 
-/// What replaces a sealed value in a response, a HAR or a flow.
+/// What replaces a sealed value in a response, a HAR, a flow, or the tabs and
+/// address the stream sends. The dashboard looks for it (`sealed-address.ts`).
 pub(crate) const REDACTED: &str = "[sealed]";
 
 /// Values shorter than this are not searched for: a one- or two-character
-/// value would blank unrelated text everywhere.
+/// value would blank unrelated text everywhere. Line breaks do not count, since
+/// one also matches a space and may be dropped.
 const MIN_REDACTED_LEN: usize = 4;
 
 pub(crate) const CODE_SEALED: &str = "sealed";
@@ -93,75 +97,119 @@ pub(crate) fn forget_all() {
     tabs().clear();
 }
 
-/// Every form of every sealed value a response may carry, longest first.
+/// Every form of every sealed value to search for.
 fn redacted_forms() -> Vec<String> {
-    let values: Vec<String> = tabs()
+    #[allow(unused_mut)]
+    let mut values: Vec<String> = tabs()
         .values()
         .flat_map(|tab| tab.values.iter().cloned())
         .collect();
+    #[cfg(test)]
+    values.extend(tests::SEALED_HERE.with_borrow(Clone::clone));
     forms_of(&values)
 }
 
-/// The forms a value travels in: as typed, percent-encoded (upper and lower
-/// case hex), form-encoded (`+` for a space) and JSON-escaped. Longest first,
-/// so a longer form is replaced before a shorter one inside it.
+/// What is searched for: each value as typed and JSON-escaped, with `\n` for
+/// every line break (see [`break_lens`]). An address drops the breaks, a title
+/// makes a run of them one space, and a single-line field cuts those at the end
+/// (the space it may keep for one at the start is not hidden).
 fn forms_of(values: &[String]) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
     for value in values {
-        if value.chars().count() < MIN_REDACTED_LEN {
+        let kept = value.chars().filter(|c| !matches!(c, '\r' | '\n'));
+        if kept.count() < MIN_REDACTED_LEN {
             continue;
         }
-        let percent = percent_encode(value, false);
-        let candidates = [
-            value.clone(),
-            percent.clone(),
-            percent_lower_hex(&percent),
-            percent_encode(value, true),
-            json_escaped(value),
-        ];
-        for form in candidates {
-            if !form.is_empty() && !forms.contains(&form) {
-                forms.push(form);
-            }
-        }
-    }
-    forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
-    forms
-}
-
-/// `encodeURIComponent`'s encoding, or the form encoding when `form` is set:
-/// a space as `+`, and `!'()~` encoded too.
-fn percent_encode(value: &str, form: bool) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        let kept = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'_' | b'.' | b'*')
-            || (!form && matches!(byte, b'!' | b'~' | b'\'' | b'(' | b')'));
-        if kept {
-            out.push(byte as char);
-        } else if form && byte == b' ' {
-            out.push('+');
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-fn percent_lower_hex(encoded: &str) -> String {
-    let mut out = String::with_capacity(encoded.len());
-    let mut chars = encoded.chars();
-    while let Some(c) = chars.next() {
-        out.push(c);
-        if c == '%' {
-            for _ in 0..2 {
-                if let Some(hex) = chars.next() {
-                    out.push(hex.to_ascii_lowercase());
+        let value = value.replace("\r\n", "\n").replace('\r', "\n");
+        let lines: Vec<&str> = value.split('\n').filter(|line| !line.is_empty()).collect();
+        let trimmed = value.trim_matches('\n').to_string();
+        let (joined, dropped) = (lines.join("\n"), lines.concat());
+        for value in [value, trimmed, joined, dropped] {
+            let escaped: Vec<String> = value.split('\n').map(json_escaped).collect();
+            for form in [value, escaped.join("\n")] {
+                if !form.is_empty() && !forms.contains(&form) {
+                    forms.push(form);
                 }
             }
         }
     }
-    out
+    forms
+}
+
+/// How many bytes of `text` carry `form`, if `text` starts with it. Each
+/// character may stand as itself or as an address carries it, because one
+/// address mixes both: a page picks what it encodes, and Chrome titles a page
+/// that has no title with its address, decoded in part.
+///
+/// `ends` is room to work in, kept between calls so that a search does not
+/// allocate.
+fn carried_len(text: &str, form: &str, [ends, next]: &mut [Vec<usize>; 2]) -> Option<usize> {
+    // More than one end only after a line break, or a `%` that reads both as
+    // itself and as `%25`.
+    ends.clear();
+    ends.push(0);
+    for c in form.chars() {
+        next.clear();
+        for &end in ends.iter() {
+            let rest = &text[end..];
+            if rest.starts_with(c) || (c == ' ' && rest.starts_with('+')) {
+                next.push(end + c.len_utf8());
+            }
+            if c == '\n' {
+                next.extend(break_lens(rest).into_iter().flatten().map(|len| end + len));
+            } else {
+                next.extend(percent_len(rest, c).map(|len| end + len));
+            }
+        }
+        if next.is_empty() {
+            return None;
+        }
+        next.sort_unstable();
+        next.dedup();
+        std::mem::swap(ends, next);
+    }
+    ends.last().copied()
+}
+
+/// The lengths of a line break at the start of `text`: CR, LF, CRLF, or the space
+/// a single-line field makes of it. A form sends CRLF for a break typed as LF.
+fn break_lens(text: &str) -> [Option<usize>; 4] {
+    // Where `form` ends if it is at `at`, each character as itself or encoded.
+    let read = |at: usize, form: &str| {
+        form.chars().try_fold(at, |at, c| {
+            let rest = &text[at..];
+            let len = rest.starts_with(c).then_some(1);
+            Some(at + len.or_else(|| percent_len(rest, c))?)
+        })
+    };
+    let lf = |at| read(at, "\n").or_else(|| read(at, "\\n"));
+    let cr = read(0, "\r").or_else(|| read(0, "\\r"));
+    let space = text.starts_with('+').then_some(1).or_else(|| read(0, " "));
+    [cr, lf(0), cr.and_then(lf), space]
+}
+
+/// The length of `c` percent-encoded at the start of `text`, in either case, as
+/// UTF-8 or as the one byte a windows-1252 page sends.
+#[inline] // The search runs it at every candidate byte.
+fn percent_len(text: &str, c: char) -> Option<usize> {
+    let byte = |at: usize| match text.as_bytes().get(at * 3..at * 3 + 3)? {
+        [b'%', high, low] => {
+            let digit = |hex: &u8| char::from(*hex).to_digit(16);
+            u8::try_from(digit(high)? * 16 + digit(low)?).ok()
+        }
+        _ => None,
+    };
+    let first = [byte(0)?];
+    let mut utf8 = [0; 4];
+    let utf8 = c.encode_utf8(&mut utf8).as_bytes();
+    if (0..utf8.len()).all(|at| byte(at) == Some(utf8[at])) {
+        return Some(utf8.len() * 3);
+    }
+    if c.is_ascii() {
+        return None;
+    }
+    let (sent, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(&first);
+    sent.starts_with(c).then_some(3)
 }
 
 fn json_escaped(value: &str) -> String {
@@ -173,15 +221,44 @@ fn json_escaped(value: &str) -> String {
         .to_string()
 }
 
+/// Every match counts, also one that starts inside another, and all are found in
+/// `text` itself: a value that ends in `%` takes the `%25` that hides the start
+/// of the next one, and `[sealed]` is never searched.
 fn redact_with(text: &str, forms: &[String]) -> Option<String> {
-    let mut out: Option<String> = None;
-    for form in forms {
-        let current = out.as_deref().unwrap_or(text);
-        if current.contains(form.as_str()) {
-            out = Some(current.replace(form.as_str(), REDACTED));
+    let mut starts = [false; 256];
+    starts[usize::from(b'%')] = true;
+    for first in forms.iter().filter_map(|form| form.bytes().next()) {
+        let bytes: &[u8] = match first {
+            b'\n' => b"\r\n\\ +",
+            b' ' => b" +",
+            _ => &[first],
+        };
+        for byte in bytes {
+            starts[usize::from(*byte)] = true;
         }
     }
-    out
+    let mut ends = Default::default();
+    let mut out = String::new();
+    // `text` is copied or hidden up to here.
+    let mut done = 0;
+    for (at, byte) in text.bytes().enumerate() {
+        if !starts[usize::from(byte)] {
+            continue;
+        }
+        let rest = &text[at..];
+        let lens = forms
+            .iter()
+            .filter_map(|form| carried_len(rest, form, &mut ends));
+        let Some(len) = lens.max() else {
+            continue;
+        };
+        if at >= done {
+            out.push_str(&text[done..at]);
+            out.push_str(REDACTED);
+        }
+        done = done.max(at + len);
+    }
+    (done > 0).then(|| out + &text[done..])
 }
 
 fn redact_tree_with(value: &mut Value, forms: &[String]) {
@@ -891,8 +968,19 @@ fn take_value_from(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// Values sealed for one test, on its own thread. A command that any
+        /// other test runs may clear `TABS`, which the whole process shares.
+        pub(crate) static SEALED_HERE: std::cell::RefCell<Vec<String>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn seal_here(value: &str) {
+        SEALED_HERE.with_borrow_mut(|values| values.push(value.to_string()));
+    }
 
     fn forms(values: &[&str]) -> Vec<String> {
         forms_of(&values.iter().map(|v| v.to_string()).collect::<Vec<_>>())
@@ -920,18 +1008,100 @@ mod tests {
         assert_eq!(response["data"]["form"], "user=a&password=[sealed]");
     }
 
+    /// The mixes seen in addresses and titles of Chrome 156 and Lightpanda 1.0.6.
+    #[test]
+    fn a_value_is_redacted_when_an_address_encodes_part_of_it() {
+        let forms = forms(&["S3nhã a&b%25!\"x"]);
+        for carried in [
+            "127.0.0.1/r?p=S3nhã a%26b%2525!\"x",
+            "127.0.0.1/r?p=S3nhã+a%26b%2525%21\"x",
+            "http://a.test/r?p=S3nh%C3%A3%20a&b%25!%22x",
+            "http://a.test/r?p=S3nh%E3+a%26b%2525%21%22x",
+            "http://a.test/r#S3nhã a&b%25!\"x",
+        ] {
+            let shown = redact_with(carried, &forms).unwrap_or_default();
+            assert!(shown.ends_with("[sealed]"), "{carried} became {shown}");
+        }
+        assert_eq!(redact_with("100%, S3nhã a+b", &forms), None);
+        assert_eq!(
+            redact_with("p=5%80+ok", &self::forms(&["5€ ok"])).as_deref(),
+            Some("p=[sealed]")
+        );
+    }
+
+    /// What Chrome 156 and Lightpanda 1.0.6 make of the line breaks in a value.
+    #[test]
+    fn a_value_with_line_breaks_is_redacted_however_they_are_sent() {
+        for typed in ["\nab\n\ncd\n", "\r\nab\r\n\r\ncd\r\n", "\rab\r\rcd\r"] {
+            let forms = forms(&[typed]);
+            for carried in [
+                "\r\nab\r\n\r\ncd\r\n",
+                // A form, a script that encodes, and a mix of both.
+                "%0D%0Aab%0D%0A%0D%0Acd%0D%0A",
+                "%0aab%0a%0acd%0a",
+                "%0D\nab\r%0A%0Dcd\n",
+                // JSON, also inside an address.
+                r"\nab\n\ncd\n",
+                r"\r\nab\r\n\r\ncd\r\n",
+                "%5Cnab%5Cr%5Cn%5Cncd%5Cn",
+                // A single-line field, as a form sends it.
+                "ab++cd",
+                "ab%20%20cd",
+                // A title, and an address a script did not encode.
+                "ab cd",
+                "abcd",
+            ] {
+                assert_eq!(
+                    redact_with(&format!("p={carried};"), &forms).as_deref(),
+                    Some("p=[sealed];"),
+                    "{carried:?} for {typed:?}"
+                );
+            }
+            assert_eq!(redact_with("ab;cd ab%20;cd", &forms), None);
+        }
+    }
+
+    #[test]
+    fn values_that_overlap_are_hidden_whole() {
+        for (values, text, shown) in [
+            // `example%` also reads the `%25` that hides the start of the next value.
+            (
+                &["example%", "25&abc="][..],
+                "p=example%25%26abc%3D;",
+                "p=[sealed];",
+            ),
+            // A `\\` that ends one value and starts the next, JSON-escaped.
+            (&["pass\\", "\\word"], r"pass\\word", "[sealed]"),
+            // A value that overlaps itself.
+            (&["abab"], "ababab", "[sealed]"),
+            // Two that only touch stay two.
+            (&["1234", "5678"], "12345678", "[sealed][sealed]"),
+            // A value inside the mark is not looked for there.
+            (&["abcdefgh", "sealed"], "abcdefgh", "[sealed]"),
+            // One inside another, whichever comes first.
+            (&["abcdefgh", "cdef"], "abcdefgh", "[sealed]"),
+            (&["1234", "12345678"], "12345678", "[sealed]"),
+        ] {
+            assert_eq!(redact_with(text, &forms(values)).as_deref(), Some(shown));
+        }
+    }
+
     #[test]
     fn short_values_are_not_searched_for() {
-        assert!(forms(&["ab", "x"]).is_empty());
+        assert!(forms(&["ab", "x", "12\r\n", "\nabc\n\n"]).is_empty());
         assert_eq!(forms(&["1234"]), vec!["1234".to_string()]);
     }
 
     #[test]
-    fn longer_forms_are_replaced_first() {
+    fn a_plus_reads_as_a_space_or_as_itself() {
         let forms = forms(&["a b+c"]);
         assert_eq!(
             redact_with("q=a+b%2Bc", &forms).as_deref(),
             Some("q=[sealed]")
+        );
+        assert_eq!(
+            redact_with("p=+abc", &self::forms(&[" abc"])).as_deref(),
+            Some("p=[sealed]")
         );
     }
 
