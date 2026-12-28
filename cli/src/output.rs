@@ -3532,7 +3532,9 @@ the stream's tab and URL messages, also URL- and JSON-encoded. A value is not
 found if it has fewer than four characters without its line breaks, if its
 non-ASCII characters are URL-encoded in anything but UTF-8 or windows-1252, or
 where a title or an address changed its tabs or spaces, also around a line break:
-a title makes a run of them one space, and an address drops tabs.
+a title makes a run of them one space, and an address drops tabs. It is also not
+found where a page echoes it and HTML escapes one of its characters: get html
+returns &, < and > as &amp;, &lt; and &gt;, and " as &quot; in an attribute.
 The stream's result, console and page_error messages still carry the value as it
 is, and a clipboard message still carries part of it if only that part was
 selected. The daemon keeps the value only in memory and forgets it when the tab it

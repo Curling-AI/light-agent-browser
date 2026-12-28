@@ -6,22 +6,22 @@
 ### Breaking Changes
 
 - **The stream port needs a token** - Every WebSocket upgrade and HTTP route on a session's stream port now needs `Authorization: Bearer <token>`, and answers `401` without it. The daemon writes a new token to `<session>.stream-token`, next to `<session>.stream`, each time the stream server starts. `agent-browser dashboard` sends the token by itself, but a dashboard left running from an older version does not: run `agent-browser dashboard stop` after upgrading. `dashboard start` refuses to reuse one from another version, and `doctor` warns about it (#54)
-- **Explicit screencasts and stream clients no longer mix on Chrome** - `screencast_start` fails with `Screencast already active` while a stream client is connected, and a client that connects ends an explicit screencast. `screencast_stop` fails with `No screencast active` unless an explicit one runs. Run `stream disable` before an explicit screencast (#60)
+- **Explicit screencasts on Chrome need `stream disable` first** - The stream server is on by default. With no stream client connected, it now ends an explicit screencast right away, so the `screencast_stop` that follows fails with `No screencast active`. With a client connected, `screencast_start` fails with `Screencast already active`. Scripts that start and stop a screencast must run `stream disable` before it (#60)
 
 ### New Features
 
-- **Turn off `/api/command`** - With `AGENT_BROWSER_STREAM_DISABLE_COMMAND=1` set before the daemon starts, `/api/command` answers `404` even with the token, so stream clients cannot run commands through it (#54)
-- **Agent actions in the stream** - The stream sends an `action` message just before the agent acts, with its kind (`click`, `type`, `key`, `scroll`, `read`, `hover`, `select`, or `drag`) and the box of its target, so a viewer can draw a cursor over it. The message never carries the text, key, value, or selector (#58)
-- **Quality and size per stream client** - A client can ask for its own `quality`, `maxWidth`, and `maxHeight`, on the URL or in a `config` message. Clients share one capture, so the highest request wins. On an animated 1280x720 page at 15 fps, quality 50 at 640x360 took the traffic from 990 to 235 kB/s. Chrome only (#61)
+- **Turn off `/api/command`** - With `AGENT_BROWSER_STREAM_DISABLE_COMMAND=1` set before the daemon starts, `/api/command` answers `404` even with the token. The other routes, including `/api/chat` and `POST /api/sessions`, stay available behind the token, and `/api/chat` can still run commands when `AI_GATEWAY_API_KEY` is set (#54)
+- **Agent actions in the stream** - The stream sends an `action` message just before the agent acts, with its kind (`click`, `type`, `key`, `scroll`, `read`, `hover`, `select`, or `drag`) and the box of its target, so a viewer can draw a cursor over it. The message never carries the text, key, value, or selector. Chrome and Lightpanda only (#58)
+- **Quality and size per stream client** - A client can ask for its own `quality`, `maxWidth`, and `maxHeight`, on the URL or in a `config` message. Clients share one capture, which uses the highest value of each field. A client that asks for nothing counts with the daemon's values, by default quality 80 and the viewport size, so one such client cancels the savings of the others. On an animated 1280x720 page at 15 fps, quality 50 at 640x360 took the traffic from 990 to 235 kB/s. Chrome only (#61)
 
 ### Improvements
 
 - **`maxFps` lowers Chrome's CPU use** - When every stream client asks for 1 to 30 fps, the daemon pauses the screencast between frames instead of dropping frames that Chrome already produced. On an animated page at 15 fps, Chrome went from 66% to 39% of one core. Chrome only (#60)
-- **Tab changes reach the stream between commands** - A popup, a navigation, or a new title now sends a `tabs` message while a client is connected, without waiting for the next command. A client that lost messages gets the current list again (#59)
+- **Tab changes reach the stream between commands** - A popup, a navigation, or a new title now sends a `tabs` message while a client is connected, without waiting for the next command. A client that lost messages gets the current list again. Chrome, Lightpanda, and other CDP browsers only (#59)
 
 ### Bug Fixes
 
-- **Sealed values in stream titles and addresses** - The `tabs` and `url` messages, `/api/tabs`, and text copied by a stream client show `[sealed]` in place of a value filled with `fill --sealed`. In every response and HAR file, the search now also finds values that the browser encoded only in part or whose line breaks changed. A value with fewer than four characters, not counting line breaks, is not searched for (#59)
+- **Sealed values in stream titles and addresses** - The `tabs` and `url` messages, `/api/tabs`, and text copied by a stream client show `[sealed]` in place of a value filled with `fill --sealed`. In every response and HAR file, the search now also finds values that the browser encoded only in part or whose line breaks changed. A value with fewer than four characters, not counting line breaks, is not searched for. As before, a value is not found where a page echoes it and HTML escapes one of its characters, such as `&` returned as `&amp;` by `get html` (#59)
 - **Stream clients that connect during a navigation get the page** - Chrome refuses to start a screencast while a page is being replaced, and that error was dropped, so some clients never got a frame of the new page. The daemon now repeats a refused start (#60)
 - **`url` messages keep the fragment** - The message sent after a full navigation now includes the part after `#` (#59)
 
