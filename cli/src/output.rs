@@ -3528,16 +3528,38 @@ and attr on it are refused (code sealed), eval, wait --fn, addscript and
 addinitscript are refused (code sealed_page) until the main frame navigates,
 screenshots draw it masked, and the value is replaced by [sealed] in every
 response, console message, request log and HAR, and in the titles and addresses of
-the stream's tab and URL messages, also URL- and JSON-encoded. A value is not
-found if it has fewer than four characters without its line breaks, if its
-non-ASCII characters are URL-encoded in anything but UTF-8 or windows-1252, or
-where a title or an address changed its tabs or spaces, also around a line break:
-a title makes a run of them one space, and an address drops tabs.
+the stream's tab and URL messages. That replacement is a safety net, not a guarantee.
+It finds the value in text as typed, URL-encoded in UTF-8 or windows-1252,
+form-encoded, or with the escapes that JSON requires. Written any other way, the
+value stays visible. For example, it is not found when:
+  - it has fewer than four characters, not counting line breaks;
+  - its tabs or spaces changed: a title, get text and snapshot make a run of them one
+    space, and an address drops tabs;
+  - HTML or JSON writes one of its characters another way, such as & as &amp; in get
+    html, or & as \u0026, " as \u0022 or / as \/ in a server's JSON;
+  - it is a JSON number or an object key, such as console.log(Number(cpf)) read with
+    console --json;
+  - it is in a body kept as base64, as a HAR does with binary content;
+  - it has accented letters and the page is encoded in windows-1252: the queryString
+    of a HAR, and multipart/form-data and text/plain form bodies in a HAR and in
+    network requests, are decoded as UTF-8 before the search. They lose the accented
+    letters, sometimes with the letters next to them, and keep the rest;
+  - the page or the command changed or cut it: the field's maxlength, a mask, CSS
+    text-transform, URL-encoding twice, or the 48-character limit of snapshot hints;
+  - it is in an image: if a page prints the value outside the sealed field, a
+    screenshot, PDF, recording or stream frame shows it;
+  - it is in a file other than a HAR: flow save, trace stop, profiler stop and state
+    save write what they captured without a search. So does the automatic save of a
+    session with a restore key, on close and every 30 seconds by default.
+    State files are encrypted only when AGENT_BROWSER_ENCRYPTION_KEY is set.
 The stream's result, console and page_error messages still carry the value as it
 is, and a clipboard message still carries part of it if only that part was
 selected. The daemon keeps the value only in memory and forgets it when the tab it
 was filled in closes, when the session closes, or when the daemon restarts.
-Another tab that still has it in its address shows it again. MCP has no sealed fill.
+Another tab that still has it in its address shows it again. So does what was captured
+before, such as a request body in network requests or in a HAR saved later, because
+the value is replaced only on read. MCP has no sealed fill. The seal does not stop
+'agent-browser inspect': the DevTools console it opens can read the sealed field.
 Chrome without --profile opens its pages off the record, so it writes nothing a page
 sends to its temporary profile on disk. With --profile or --extension it writes form
 values to the profile, sealed or not, except forms with a password field.
@@ -5492,10 +5514,10 @@ Notes:
     shows it again. The 'result', 'console' and 'page_error' messages still carry
     the value as it is, and a 'clipboard' message still carries part of it if only
     that part was selected.
-  - On Chrome and Lightpanda, an action message precedes each click, typing,
-    key, scroll, snapshot, hover, select, and drag of the agent, with its kind
-    and the target's box in the page's CSS pixels, never the text, key, value,
-    or selector.
+  - On Chrome, Lightpanda and other CDP browsers, an action message precedes
+    each click, typing, key, scroll, snapshot, hover, select, and drag of the
+    agent, with its kind and the target's box in the page's CSS pixels, never
+    the text, key, value, or selector.
   - Frames are delivered latest-first: the newest frame is picked at send
     time, so frames produced during an in-flight write are skipped, never
     queued. Input events dispatch immediately, independent of frame
@@ -5520,14 +5542,18 @@ Notes:
     the fraction of its width; use deviceHeight for y. The status message's
     viewportWidth and viewportHeight are the configured viewport and can
     differ from it.
-  - 'screencast_start' and 'screencast_stop' still control explicit CDP screencasts.
-    'screencast_start' fails with 'Screencast already active' while any client is
-    connected. With no clients, the server ends an explicit screencast right away,
-    so run 'stream disable' first. 'screencast_stop' fails with 'No screencast
-    active' when no explicit screencast runs, and never ends the capture that
-    feeds the clients. On Obscura the stream captures nothing by itself:
-    'screencast_start' works next to clients, they receive its frames, and it
-    ends with 'screencast_stop' or when the active tab changes.
+  - 'screencast_start' and 'screencast_stop' still control explicit CDP
+    screencasts. 'screencast_start' fails with 'Screencast already active'
+    while any client is connected. With no clients, the server ends an explicit
+    screencast right away. To get frames on Chrome, connect a stream client
+    instead. Lightpanda, the default engine, sends no frames and
+    'screencast_start' fails there, so use '--engine chrome'. On Chrome, after
+    'stream disable' both commands succeed, but the daemon discards the frames,
+    and /api/command is gone with the server. 'screencast_stop' fails with 'No
+    screencast active' when no explicit screencast runs, and never ends the
+    capture that feeds the clients. On Obscura the stream captures nothing by
+    itself: 'screencast_start' works next to clients, they receive its frames,
+    and it ends with 'screencast_stop' or when the active tab changes.
   - Streaming is always enabled. Set AGENT_BROWSER_STREAM_PORT to bind to a
     specific port instead of the default OS-assigned port. If that port is
     taken when the daemon starts, it binds an OS-assigned one instead.

@@ -543,10 +543,22 @@ After the fill, the field is sealed:
 - `get value`, `get text`, `get html`, and `get attr` on it are refused with code `sealed`.
 - `eval`, `wait --fn`, `addscript`, and `addinitscript` are refused with code `sealed_page` until the main frame navigates. A sealed field in any frame counts.
 - Screenshots and the screenshot renderer draw it masked.
-- Every response, console message, request log, and HAR, and the titles and addresses in the stream's tab and URL messages, have the value replaced by `[sealed]`, also URL-encoded, form-encoded, and JSON-escaped. A page that echoes the value after the form posts shows `[sealed]` too. A value is not found if it has fewer than four characters without its line breaks, if its non-ASCII characters are URL-encoded in anything but UTF-8 or windows-1252, or where a title or an address changed its tabs or spaces, also around a line break: a title makes a run of them one space, and an address drops tabs.
+- Every response, console message, request log, and HAR, and the titles and addresses in the stream's tab and URL messages, have the value replaced by `[sealed]`. A page that echoes the value as text after the form posts shows `[sealed]` too.
 - The stream's `result`, `console`, and `page_error` messages still carry the value as it is, and a `clipboard` message still carries part of it if only that part was selected, so do not show the [stream](/streaming) to anyone who must not see it.
 
-The daemon keeps the value only in memory and forgets it when the tab it was filled in closes, when the session closes, or when the daemon restarts. Another tab that still has it in its address shows it again. The MCP server has no sealed fill, because the value must come from a trusted caller, never from a model's tool arguments. A script or CDP client that talks to the browser without going through the daemon is not stopped by the seal.
+That replacement is a safety net, not a guarantee. It finds the value in text as typed, URL-encoded in UTF-8 or windows-1252, form-encoded, or with the escapes that JSON requires. Written any other way, the value stays visible. For example, it is not found when:
+
+- It has fewer than four characters, not counting line breaks.
+- Its tabs or spaces changed, also around a line break: a title, `get text`, and `snapshot` make a run of them one space, and an address drops tabs.
+- HTML or JSON writes one of its characters another way: `get html` returns `&` as `&amp;`, and a server's JSON may hold `&` as `\u0026`, `"` as `\u0022`, or `/` as `\/`.
+- It is a JSON number or an object key, such as `console.log(Number(cpf))` read with `console --json`.
+- It is in a body kept as base64, as a HAR does with binary content.
+- It has accented letters and the page is encoded in windows-1252. A HAR's `queryString`, and `multipart/form-data` and `text/plain` form bodies in a HAR and in `network requests`, are decoded as UTF-8 before the search. They lose the accented letters, sometimes with the letters next to them, and keep the rest of the value.
+- The page or the command changed or cut it: the field's `maxlength`, a mask, CSS `text-transform`, URL-encoding twice, or the 48-character limit of the hints in `snapshot`.
+- It is in an image. If a page prints the value outside the sealed field, a screenshot, PDF, recording, or stream frame shows it.
+- It is in a file other than a HAR. `flow save`, `trace stop`, `profiler stop`, and `state save` write what they captured without a search. So does the automatic save of a session with a restore key, on close and every 30 seconds by default while the browser is open. State files are encrypted only when `AGENT_BROWSER_ENCRYPTION_KEY` is set.
+
+The daemon keeps the value only in memory and forgets it when the tab it was filled in closes, when the session closes, or when the daemon restarts. Another tab that still has it in its address shows it again. So does what was captured before, such as a request body in `network requests` or in a HAR saved later, because the value is replaced only on read. The MCP server has no sealed fill, because the value must come from a trusted caller, never from a model's tool arguments. A script or CDP client that talks to the browser without going through the daemon is not stopped by the seal. Neither is `agent-browser inspect`: the DevTools console it opens can read the sealed field.
 
 Chrome writes what a form sends into its profile: the body of a POST into its session file, the fields into its autofill database, a GET form's URL into its history, and the pages it receives into its cache. It leaves out forms with a password field. Without `--profile`, agent-browser opens Chrome's pages in an off-the-record browser context, so none of that reaches the temporary profile on disk. With `--profile` or `--extension`, Chrome keeps its default context and writes form values to that profile, sealed or not.
 

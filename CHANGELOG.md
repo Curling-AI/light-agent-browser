@@ -1,8 +1,38 @@
 # light-agent-browser
 
-## 0.45.1
+## 0.46.0
 
 <!-- release:start -->
+### Breaking Changes
+
+- **The stream port needs a token** - Every WebSocket upgrade and HTTP route on a session's stream port now needs `Authorization: Bearer <token>`, and answers `401` without it. The daemon writes a new token to `<session>.stream-token`, next to `<session>.stream`, each time the stream server starts. `agent-browser dashboard` sends the token by itself, but a dashboard left running from an older version does not: run `agent-browser dashboard stop` after upgrading. `dashboard start` refuses to reuse a dashboard from another version, and `doctor` warns about it. Browsers cannot add the header to a page load or a WebSocket, so opening the stream port directly and custom viewers in a page now get `401`: use `agent-browser dashboard`, or a reverse proxy that adds the header. Anyone who can reach that proxy controls the browser, and the `Origin` check does not stop a client that sends no `Origin`. So keep the proxy on `127.0.0.1` and forward the original `Host`. A page on a public host gets a `403` even with the token: for remote access, use `agent-browser dashboard start --allowed-origins <origin>`. The proxy in front of the dashboard must always set `Host` to the public host, not copy it from the client: the dashboard skips its own token when `Host` is `localhost` or another loopback address, so anyone who reaches such a proxy could run commands (#54)
+- **`screencast_stop` fails when the stream server already ended the screencast** - As before, the stream server, which is on by default, ends an explicit screencast right away when no stream client is connected. The `screencast_stop` that follows used to report success and now fails with `No screencast active`, on every browser that supports it. On Chrome, `screencast_start` also fails with `Screencast already active` while a client is connected. To get frames on Chrome, connect a stream client instead of starting an explicit screencast. Lightpanda, the default engine, has no screencast and sends no frames: use `--engine chrome`. On Chrome, after `stream disable` both commands succeed, but the daemon discards the frames, and `/api/command` is gone too (#60)
+
+### New Features
+
+- **Turn off `/api/command`** - With `AGENT_BROWSER_STREAM_DISABLE_COMMAND=1` set before the daemon starts, `/api/command` answers `404` even with the token. The other routes, including `/api/chat` and `POST /api/sessions`, stay available behind the token (#54)
+- **Agent actions in the stream** - The stream sends an `action` message just before the agent acts, with its kind (`click`, `type`, `key`, `scroll`, `read`, `hover`, `select`, or `drag`) and the box of its target, so a viewer can draw a cursor over it. The message never carries the text, key, value, or selector. Chrome, Lightpanda, and other CDP browsers only (#58)
+- **Quality and size per stream client** - A client can ask for its own `quality`, `maxWidth`, and `maxHeight`, in a `config` message or on the URL of the stream port. Through the dashboard, only the `config` message works. Clients share one capture, which uses the highest value of each field. A client that asks for nothing counts with the daemon's values, by default quality 80 and the viewport size, so one such client cancels the savings of the others. On an animated 1280x720 page at 15 fps, quality 50 at 640x360 took the traffic from 990 to 235 kB/s. Chrome only (#61)
+
+### Improvements
+
+- **`maxFps` lowers Chrome's CPU use** - When every stream client asks for 1 to 30 fps, the daemon pauses the screencast between frames instead of dropping frames that Chrome already produced. On an animated page at 15 fps, Chrome went from 66% to 39% of one core. Chrome only (#60)
+- **Tab changes reach the stream between commands** - On Chrome, Lightpanda, and other CDP browsers, a popup, a navigation, or a new title now sends a `tabs` message while a client is connected, without waiting for the next command. Lightpanda opens no tab for a `target=_blank` link or `window.open`, so those popups send nothing, and Obscura does not report a title that a script sets. A client that fell behind and lost messages now gets the current list (#59)
+
+### Bug Fixes
+
+- **Sealed values in stream titles and addresses** - The `tabs` and `url` messages, `/api/tabs`, and text copied by a stream client show `[sealed]` in place of a value filled with `fill --sealed`. In every response and HAR file, the search now also finds values that the browser encoded only in part or as windows-1252 (`ã` as `%E3`), values whose line breaks changed, and values that overlap. Versions 0.44.0 to 0.45.1 missed those, so their HARs and logs may hold a value. On a windows-1252 page, two places still keep most of a value that has accented letters, because it is decoded as UTF-8 before the search: a HAR's `queryString`, and `multipart/form-data` and `text/plain` form bodies in a HAR and in `network requests`. The search is still a safety net, not a guarantee: it does not find a value written another way, such as `&` returned as `&amp;` by `get html`, `\u0026` in a server's JSON, or digits logged as a number, and a HAR is the only file it searches. It skips values with fewer than four characters, as before, and line breaks no longer count. The stream's `result`, `console`, and `page_error` messages still carry the value. The sealed fill section of the commands docs explains the limits (#59)
+- **Stream clients that connect during a navigation get the page** - Chrome refuses to start a screencast while a page is being replaced, and that error was dropped, so some clients never got a frame of the new page. The daemon now repeats a refused start (#60)
+- **`url` messages keep the fragment** - The message sent after a full navigation now includes the part after `#` (#59)
+- **`dashboard stop` works after an upgrade on macOS** - Once an upgrade had deleted the old install directory, `dashboard stop` said that no dashboard was running, and an old daemon that had to be killed was skipped the same way and kept running. Both are now recognized by their process name. If the old `dashboard stop` already ran, it deleted the file that points to the dashboard, so the new one does not find it either: stop the process that listens on the dashboard port (4848 by default) with `kill $(lsof -ti tcp:4848 -sTCP:LISTEN)` (#54)
+
+### Contributors
+
+- @Miguel-MCM
+<!-- release:end -->
+
+## 0.45.1
+
 ### Bug Fixes
 
 - **Clicks below a fixed header on Lightpanda** - Lightpanda ignores the `block` option of `scrollIntoView` and puts every click target at the top of the viewport, under a fixed or sticky header, so the click was refused as covered even when the target was already visible. The click now restores the requested alignment: a visible target stays where it is, and one outside the viewport is centered. A modal over the target still refuses the click, and Chrome scrolls as before (#55)
@@ -23,7 +53,6 @@
 
 - @m4n3z40
 - @nickgs1337
-<!-- release:end -->
 
 ## 0.45.0
 

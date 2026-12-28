@@ -722,6 +722,10 @@
       {
         "from": "while status, tabs, url, and console keep flowing",
         "to": "while status, tabs, url, console, and action messages keep flowing"
+      },
+      {
+        "from": "Use them when you want a screencast without the WebSocket runtime server.",
+        "to": "They return no frames. On Obscura, the clients connected to the stream receive them. On Chrome no client does, so connect a client instead of starting a screencast. Lightpanda does not support these commands."
       }
     ],
     "/webgpu": [
