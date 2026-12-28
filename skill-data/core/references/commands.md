@@ -545,7 +545,7 @@ agent-browser stream enable --port 9223
 agent-browser stream disable          # Stop it
 ```
 
-Clients connect to `ws://127.0.0.1:<port>` with `Authorization: Bearer <token>`, the token from `<session>.stream-token` next to `<session>.stream` in the socket directory (401 without it), and receive `frame`, `status`, `tabs`, `url`, `console`, and `action` messages. They send `input_mouse`, `input_keyboard`, and `input_touch` to drive the page, `{"type":"config","maxFps":N}` (1 to 120, `0` = uncapped) to cap their own frame rate, and `{"type":"config","pacing":"ack"}` to receive one frame at a time, acknowledged with `{"type":"ack","seq":N}`. Both settings can be declared on the URL instead (`ws://127.0.0.1:<port>/?pacing=ack&maxFps=10`). See [streaming.md](streaming.md).
+Clients connect to `ws://127.0.0.1:<port>` with `Authorization: Bearer <token>`, the token from `<session>.stream-token` next to `<session>.stream` in the socket directory (401 without it), and receive `frame`, `status`, `tabs`, `url`, `console`, and `action` messages. They send `input_mouse`, `input_keyboard`, and `input_touch` to drive the page, `{"type":"config","maxFps":N}` (1 to 120, `0` = uncapped) to cap their own frame rate, and `{"type":"config","pacing":"ack"}` to receive one frame at a time, acknowledged with `{"type":"ack","seq":N}`. Both settings can be declared on the URL instead (`ws://127.0.0.1:<port>/?pacing=ack&maxFps=10`). On Chrome, clients can also ask for `quality`, `maxWidth`, and `maxHeight` in either place; the highest value of each applies to every client. See [streaming.md](streaming.md).
 
 ## WebMCP page tools
 

@@ -386,6 +386,8 @@ These environment variables configure additional daemon and runtime behavior:
   </tbody>
 </table>
 
+On Chrome, the `AGENT_BROWSER_STREAM_*` quality and size apply to stream clients that do not ask for their own. See [Client configuration](/streaming#client-configuration).
+
 Invalid `--max-output` and `AGENT_BROWSER_MAX_OUTPUT` values emit a warning and leave the existing output limit unchanged. Invalid `--max-sessions`, `AGENT_BROWSER_MAX_SESSIONS`, and `maxSessions` values emit a warning and are ignored, so the next source applies.
 
 ## Error Handling
